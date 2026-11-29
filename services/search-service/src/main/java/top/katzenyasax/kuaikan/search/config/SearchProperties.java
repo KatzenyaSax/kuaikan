@@ -138,8 +138,8 @@ public class SearchProperties {
         private boolean enabled = true;
         private String baseUrl = "http://127.0.0.1:8090";
         private Duration connectTimeout = Duration.ofSeconds(2);
-        private Duration readTimeout = Duration.ofSeconds(5);
-        private int candidateLimit = 12;
+        private Duration readTimeout = Duration.ofSeconds(8);
+        private int candidateLimit = 8;
         private double minScore = 0.0;
 
         public boolean isEnabled() {

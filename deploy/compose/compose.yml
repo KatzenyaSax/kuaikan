@@ -268,14 +268,14 @@ services:
       - --tokenization-workers
       - "2"
       - --max-batch-tokens
-      - "2048"
+      - "4096"
       - --max-client-batch-size
       - "16"
       - --port
       - "80"
     restart: unless-stopped
     logging: *default-logging
-    mem_limit: 1536m
+    mem_limit: 1792m
     volumes:
       - /opt/kuaikan/data/tei-reranker-int8:/data/model:ro
     networks:

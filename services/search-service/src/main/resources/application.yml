@@ -88,8 +88,8 @@ kuaikan:
       enabled: ${RERANK_ENABLED:true}
       base-url: ${RERANK_BASE_URL:http://127.0.0.1:8090}
       connect-timeout: 2s
-      read-timeout: 5s
-      candidate-limit: ${RERANK_CANDIDATE_LIMIT:12}
+      read-timeout: 8s
+      candidate-limit: ${RERANK_CANDIDATE_LIMIT:8}
       min-score: ${RERANK_MIN_SCORE:0.0}
 
 springdoc:

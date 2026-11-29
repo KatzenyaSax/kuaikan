@@ -38,32 +38,47 @@ const RELATED_SAMPLE_POSTS = [
   { postId: '2120844040454787074', label: 'test (低信息短帖)' },
 ]
 
+const SSH_CTL_OPTS = [
+  '-o',
+  'BatchMode=yes',
+  '-o',
+  'ConnectTimeout=10',
+  '-o',
+  'ControlMaster=auto',
+  '-o',
+  'ControlPath=/tmp/kuaikan-eval-ssh-%C',
+  '-o',
+  'ControlPersist=30s',
+]
+
 function remoteCurlJson(method, path, bodyObj) {
   const b64 = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf8').toString('base64') : ''
   const cmd = bodyObj
-    ? `docker exec kuaikan-search-service-1 sh -c 'echo ${b64} | base64 -d | curl -fsS -X ${method} -H "Content-Type: application/json" --data-binary @- "http://127.0.0.1:8086${path}"'`
-    : `docker exec kuaikan-search-service-1 curl -fsS -X ${method} "http://127.0.0.1:8086${path}"`
-  const out = execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', SSH_HOST, cmd], {
+    ? `docker exec kuaikan-search-service-1 sh -c 'echo ${b64} | base64 -d | curl -fsS -w "\\n%{time_total}" -X ${method} -H "Content-Type: application/json" --data-binary @- "http://127.0.0.1:8086${path}"'`
+    : `docker exec kuaikan-search-service-1 curl -fsS -w "\\n%{time_total}" -X ${method} "http://127.0.0.1:8086${path}"`
+  const out = execFileSync('ssh', [...SSH_CTL_OPTS, SSH_HOST, cmd], {
     encoding: 'utf8',
-  })
-  return JSON.parse(out).data
+  }).trimEnd()
+  const lastNl = out.lastIndexOf('\n')
+  const jsonText = lastNl >= 0 ? out.slice(0, lastNl) : out
+  const serverMs = lastNl >= 0 ? Number.parseFloat(out.slice(lastNl + 1)) * 1000 : 0
+  return { data: JSON.parse(jsonText).data, serverMs }
 }
 
 function evalMode(mode) {
   let hitCount = 0
   let mrrSum = 0
-  let totalMs = 0
+  let totalServerMs = 0
   const top1Scores = []
   const rank5Scores = []
   const misses = []
   for (const tc of EVAL_CASES) {
-    const started = Date.now()
-    const hits = remoteCurlJson('POST', '/internal/admin/eval-search', {
+    const { data: hits, serverMs } = remoteCurlJson('POST', '/internal/admin/eval-search', {
       query: tc.query,
       mode,
       limit: 5,
     })
-    totalMs += Date.now() - started
+    totalServerMs += serverMs
     if (hits.length > 0 && typeof hits[0].score === 'number') {
       top1Scores.push(hits[0].score)
     }
@@ -86,38 +101,51 @@ function evalMode(mode) {
     hits: hitCount,
     total: n,
     mrr5: mrrSum / n,
-    avgMs: Math.round(totalMs / n),
+    avgMs: Math.round(totalServerMs / n),
     top1Scores,
     rank5Scores,
     misses,
   }
 }
 
-console.log('=== P9 检索质量与耗时对比（20 条跨词/自然语言问法，56 篇线上样本，含 SSH 往返耗时）===')
-for (const mode of ['BM25', 'VECTOR', 'HYBRID', 'HYBRID_RERANK']) {
-  const r = evalMode(mode)
-  console.log(
-    `${r.mode.padEnd(13)} | Recall@5 = ${r.hits}/${r.total} (${r.recall5.toFixed(1)}%) | MRR@5 = ${r.mrr5.toFixed(3)} | avg ${r.avgMs}ms/query`,
-  )
-  if (mode === 'HYBRID_RERANK' && r.top1Scores.length > 0) {
-    const minTop1 = Math.min(...r.top1Scores).toFixed(4)
-    const maxTop1 = Math.max(...r.top1Scores).toFixed(4)
-    const minR5 = r.rank5Scores.length > 0 ? Math.min(...r.rank5Scores).toFixed(4) : 'n/a'
-    const maxR5 = r.rank5Scores.length > 0 ? Math.max(...r.rank5Scores).toFixed(4) : 'n/a'
-    console.log(`   rerank 分数分布：Top-1 [${minTop1} ~ ${maxTop1}]，Rank-5 [${minR5} ~ ${maxR5}]`)
-  }
-  if (r.misses.length > 0) {
-    for (const m of r.misses) {
-      console.log(`   miss: "${m.query}" -> [${m.top3.join(' / ')}]`)
+try {
+  console.log('=== P9 检索质量与服务端耗时对比（20 条跨词/自然语言问法，56 篇线上样本）===')
+  for (const mode of ['BM25', 'VECTOR', 'HYBRID', 'HYBRID_RERANK']) {
+    const r = evalMode(mode)
+    console.log(
+      `${r.mode.padEnd(13)} | Recall@5 = ${r.hits}/${r.total} (${r.recall5.toFixed(1)}%) | MRR@5 = ${r.mrr5.toFixed(3)} | server avg ${r.avgMs}ms/query`,
+    )
+    if (mode === 'HYBRID_RERANK' && r.top1Scores.length > 0) {
+      const minTop1 = Math.min(...r.top1Scores).toFixed(4)
+      const maxTop1 = Math.max(...r.top1Scores).toFixed(4)
+      const minR5 = r.rank5Scores.length > 0 ? Math.min(...r.rank5Scores).toFixed(4) : 'n/a'
+      const maxR5 = r.rank5Scores.length > 0 ? Math.max(...r.rank5Scores).toFixed(4) : 'n/a'
+      console.log(`   rerank 分数分布：Top-1 [${minTop1} ~ ${maxTop1}]，Rank-5 [${minR5} ~ ${maxR5}]`)
+    }
+    if (r.misses.length > 0) {
+      for (const m of r.misses) {
+        console.log(`   miss: "${m.query}" -> [${m.top3.join(' / ')}]`)
+      }
     }
   }
-}
 
-console.log('\n=== 相关帖子 cosine 得分抽样（ES cosine = (1+cos)/2）===')
-for (const sample of RELATED_SAMPLE_POSTS) {
-  const related = remoteCurlJson('GET', `/internal/admin/eval-related/${sample.postId}?limit=5&minScore=0.0`)
-  console.log(`\n[${sample.label}] (${sample.postId})`)
-  for (const r of related) {
-    console.log(`  ${r.score.toFixed(4)} | ${r.communityName} | ${r.title}`)
+  console.log('\n=== 相关帖子 cosine 得分抽样（ES cosine = (1+cos)/2）===')
+  for (const sample of RELATED_SAMPLE_POSTS) {
+    const { data: related } = remoteCurlJson(
+      'GET',
+      `/internal/admin/eval-related/${sample.postId}?limit=5&minScore=0.0`,
+    )
+    console.log(`\n[${sample.label}] (${sample.postId})`)
+    for (const r of related) {
+      console.log(`  ${r.score.toFixed(4)} | ${r.communityName} | ${r.title}`)
+    }
+  }
+} finally {
+  try {
+    execFileSync('ssh', ['-O', 'exit', '-o', 'ControlPath=/tmp/kuaikan-eval-ssh-%C', SSH_HOST], {
+      stdio: 'ignore',
+    })
+  } catch {
+    // ignore
   }
 }
