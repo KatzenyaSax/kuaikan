@@ -9,6 +9,7 @@ import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 import top.katzenyasax.kuaikan.search.config.SearchProperties;
 import top.katzenyasax.kuaikan.search.embedding.EmbeddingClient;
+import top.katzenyasax.kuaikan.search.embedding.RerankClient;
 import top.katzenyasax.kuaikan.search.es.ChunkSearchHit;
 import top.katzenyasax.kuaikan.search.es.ElasticsearchGateway;
 import top.katzenyasax.kuaikan.search.es.NoteChunkSearchHit;
@@ -32,6 +33,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -85,15 +88,18 @@ public class SearchService {
     private final ElasticsearchGateway es;
     private final SearchCursorCodec cursorCodec;
     private final EmbeddingClient embeddingClient;
+    private final RerankClient rerankClient;
     private final SearchProperties props;
 
     public SearchService(ElasticsearchGateway es,
                          SearchCursorCodec cursorCodec,
                          EmbeddingClient embeddingClient,
+                         RerankClient rerankClient,
                          SearchProperties props) {
         this.es = es;
         this.cursorCodec = cursorCodec;
         this.embeddingClient = embeddingClient;
+        this.rerankClient = rerankClient;
         this.props = props;
     }
 
@@ -241,8 +247,16 @@ public class SearchService {
         if (tryHybrid) {
             try {
                 float[] vec = embeddingClient.embedOne(keyword);
+                boolean useRerank = rerankClient.isEnabled()
+                        && !"HYBRID_NO_RERANK".equalsIgnoreCase(request.mode());
+                int rrfDepth = useRerank
+                        ? Math.max(size, props.getRerank().getCandidateLimit())
+                        : size;
                 List<ChunkSearchHit> hybridHits = es.searchPostChunksHybridRrf(
-                        keyword, vec, filters, props.getEmbedding().getRrfK(), size);
+                        keyword, vec, filters, props.getEmbedding().getRrfK(), rrfDepth);
+                if (useRerank) {
+                    hybridHits = rerankPostHits(keyword, hybridHits, size);
+                }
                 List<InternalSearchPostItem> items = hybridHits.stream().map(hit -> {
                     String cleanChunk = stripTitlePrefix(hit.chunkText());
                     return new InternalSearchPostItem(
@@ -292,8 +306,14 @@ public class SearchService {
         int size = clampLimit(request.limit(), 5, 8);
         try {
             float[] vec = embeddingClient.embedOne(query);
+            int rrfDepth = rerankClient.isEnabled()
+                    ? Math.max(size, props.getRerank().getCandidateLimit())
+                    : size;
             List<NoteChunkSearchHit> hits = es.searchNoteChunksHybridRrf(
-                    ownerId, query, vec, props.getEmbedding().getRrfK(), size);
+                    ownerId, query, vec, props.getEmbedding().getRrfK(), rrfDepth);
+            if (rerankClient.isEnabled()) {
+                hits = rerankNoteHits(query, hits, size);
+            }
             return hits.stream()
                     .map(h -> new InternalSearchNoteItem(
                             h.noteId(),
@@ -307,6 +327,67 @@ public class SearchService {
         } catch (RuntimeException e) {
             log.warn("笔记语义检索失败 ownerId={} reason={}", ownerId, e.toString());
             throw new BizException(CommonErrorCode.UPSTREAM_UNAVAILABLE, "个人知识库语义检索暂不可用");
+        }
+    }
+
+    /** Cross-Encoder 精排社区帖子切片；精排不可用或超时时自动降级回原 RRF 顺序 */
+    public List<ChunkSearchHit> rerankPostHits(String query, List<ChunkSearchHit> candidates, int limit) {
+        return rerankWithFallback(
+                query,
+                candidates,
+                limit,
+                ChunkSearchHit::chunkText,
+                (h, score) -> new ChunkSearchHit(
+                        h.postId(), h.communityId(), h.communityName(),
+                        h.authorId(), h.authorNickname(), h.title(),
+                        h.chunkText(), h.createdAt(), score),
+                "post");
+    }
+
+    private List<NoteChunkSearchHit> rerankNoteHits(String query, List<NoteChunkSearchHit> candidates, int limit) {
+        return rerankWithFallback(
+                query,
+                candidates,
+                limit,
+                NoteChunkSearchHit::chunkText,
+                (h, score) -> new NoteChunkSearchHit(h.noteId(), h.title(), h.chunkText(), h.updatedAt(), score),
+                "note");
+    }
+
+    private <T> List<T> rerankWithFallback(String query,
+                                           List<T> candidates,
+                                           int limit,
+                                           Function<T, String> textExtractor,
+                                           BiFunction<T, Double, T> withScore,
+                                           String label) {
+        if (candidates == null || candidates.isEmpty()) {
+            return List.of();
+        }
+        int cap = Math.min(limit, candidates.size());
+        double minScore = props.getRerank().getMinScore();
+        if (!rerankClient.isEnabled() || (candidates.size() <= 1 && minScore <= 0.0)) {
+            return candidates.subList(0, cap);
+        }
+        try {
+            List<String> texts = candidates.stream()
+                    .map(textExtractor)
+                    .map(t -> t == null ? "" : t)
+                    .toList();
+            List<RerankClient.ScoredIndex> scored = rerankClient.rerank(query, texts);
+            List<T> out = new ArrayList<>(cap);
+            for (RerankClient.ScoredIndex s : scored) {
+                if (minScore > 0.0 && s.score() < minScore) {
+                    continue;
+                }
+                out.add(withScore.apply(candidates.get(s.index()), s.score()));
+                if (out.size() >= cap) {
+                    break;
+                }
+            }
+            return out;
+        } catch (RuntimeException e) {
+            log.warn("Rerank 降级回 RRF target={} query={} reason={}", label, query, e.toString());
+            return candidates.subList(0, cap);
         }
     }
 

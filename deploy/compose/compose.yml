@@ -258,6 +258,32 @@ services:
       retries: 20
       start_period: 120s
 
+  tei-reranker:
+    profiles: ["core"]
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    command:
+      - --model-id
+      - BAAI/bge-reranker-base
+      - --auto-truncate
+      - --port
+      - "80"
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 1536m
+    volumes:
+      - /opt/kuaikan/data/tei-reranker:/data
+    networks:
+      kuaikan:
+        ipv4_address: 172.30.10.22
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://127.0.0.1:80/health >/dev/null || exit 1
+      interval: 15s
+      timeout: 5s
+      retries: 25
+      start_period: 180s
+
   # ============================================================
   # devtools（仅开发期启用，生产 up.sh all 不带它）
   # ============================================================
@@ -512,6 +538,9 @@ services:
       ELASTICSEARCH_URI: http://elasticsearch:9200
       # TEI 向量推理（P9.0）：同样不放进 depends_on，TEI 停机时自动降级纯 BM25
       EMBEDDING_BASE_URL: http://tei-embedding:80
+      # TEI Cross-Encoder 精排：同样不放进 depends_on，停机或超时自动降级回 RRF
+      RERANK_BASE_URL: http://tei-reranker:80
+      RERANK_ENABLED: ${RERANK_ENABLED:-true}
     depends_on:
       <<: *default-app-depends
       rmq-broker:

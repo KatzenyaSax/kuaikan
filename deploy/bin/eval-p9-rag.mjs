@@ -52,13 +52,24 @@ function remoteCurlJson(method, path, bodyObj) {
 function evalMode(mode) {
   let hitCount = 0
   let mrrSum = 0
+  let totalMs = 0
+  const top1Scores = []
+  const rank5Scores = []
   const misses = []
   for (const tc of EVAL_CASES) {
+    const started = Date.now()
     const hits = remoteCurlJson('POST', '/internal/admin/eval-search', {
       query: tc.query,
       mode,
       limit: 5,
     })
+    totalMs += Date.now() - started
+    if (hits.length > 0 && typeof hits[0].score === 'number') {
+      top1Scores.push(hits[0].score)
+    }
+    if (hits.length >= 5 && typeof hits[4].score === 'number') {
+      rank5Scores.push(hits[4].score)
+    }
     const ids = hits.map((h) => h.postId)
     const rank = ids.findIndex((id) => tc.expected.includes(id))
     if (rank >= 0) {
@@ -75,16 +86,26 @@ function evalMode(mode) {
     hits: hitCount,
     total: n,
     mrr5: mrrSum / n,
+    avgMs: Math.round(totalMs / n),
+    top1Scores,
+    rank5Scores,
     misses,
   }
 }
 
-console.log('=== P9.0 检索质量对比（20 条跨词/自然语言问法，56 篇线上样本）===')
-for (const mode of ['BM25', 'VECTOR', 'HYBRID']) {
+console.log('=== P9 检索质量与耗时对比（20 条跨词/自然语言问法，56 篇线上样本，含 SSH 往返耗时）===')
+for (const mode of ['BM25', 'VECTOR', 'HYBRID', 'HYBRID_RERANK']) {
   const r = evalMode(mode)
   console.log(
-    `${r.mode.padEnd(6)} | Recall@5 = ${r.hits}/${r.total} (${r.recall5.toFixed(1)}%) | MRR@5 = ${r.mrr5.toFixed(3)}`,
+    `${r.mode.padEnd(13)} | Recall@5 = ${r.hits}/${r.total} (${r.recall5.toFixed(1)}%) | MRR@5 = ${r.mrr5.toFixed(3)} | avg ${r.avgMs}ms/query`,
   )
+  if (mode === 'HYBRID_RERANK' && r.top1Scores.length > 0) {
+    const minTop1 = Math.min(...r.top1Scores).toFixed(4)
+    const maxTop1 = Math.max(...r.top1Scores).toFixed(4)
+    const minR5 = r.rank5Scores.length > 0 ? Math.min(...r.rank5Scores).toFixed(4) : 'n/a'
+    const maxR5 = r.rank5Scores.length > 0 ? Math.max(...r.rank5Scores).toFixed(4) : 'n/a'
+    console.log(`   rerank 分数分布：Top-1 [${minTop1} ~ ${maxTop1}]，Rank-5 [${minR5} ~ ${maxR5}]`)
+  }
   if (r.misses.length > 0) {
     for (const m of r.misses) {
       console.log(`   miss: "${m.query}" -> [${m.top3.join(' / ')}]`)

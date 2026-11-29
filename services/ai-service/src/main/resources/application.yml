@@ -26,6 +26,9 @@ spring:
           default:
             connectTimeout: 1000
             readTimeout: 3000
+          search-service:
+            connectTimeout: 1000
+            readTimeout: 10000
 
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:mysql}:${MYSQL_PORT:3306}/kuaikan_ai?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true

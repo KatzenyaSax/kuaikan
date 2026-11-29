@@ -40,12 +40,23 @@ public class SearchProperties {
     /** P9.0 Embedding 推理与混合检索参数 */
     private Embedding embedding = new Embedding();
 
+    /** P9 Cross-Encoder 精排参数 */
+    private Rerank rerank = new Rerank();
+
     public Embedding getEmbedding() {
         return embedding;
     }
 
     public void setEmbedding(Embedding embedding) {
         this.embedding = embedding;
+    }
+
+    public Rerank getRerank() {
+        return rerank;
+    }
+
+    public void setRerank(Rerank rerank) {
+        this.rerank = rerank;
     }
 
     public static class Embedding {
@@ -120,6 +131,63 @@ public class SearchProperties {
 
         public void setRelatedMinScore(double relatedMinScore) {
             this.relatedMinScore = relatedMinScore;
+        }
+    }
+
+    public static class Rerank {
+        private boolean enabled = true;
+        private String baseUrl = "http://127.0.0.1:8090";
+        private Duration connectTimeout = Duration.ofSeconds(2);
+        private Duration readTimeout = Duration.ofSeconds(5);
+        private int candidateLimit = 12;
+        private double minScore = 0.0;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public Duration getConnectTimeout() {
+            return connectTimeout;
+        }
+
+        public void setConnectTimeout(Duration connectTimeout) {
+            this.connectTimeout = connectTimeout;
+        }
+
+        public Duration getReadTimeout() {
+            return readTimeout;
+        }
+
+        public void setReadTimeout(Duration readTimeout) {
+            this.readTimeout = readTimeout;
+        }
+
+        public int getCandidateLimit() {
+            return candidateLimit;
+        }
+
+        public void setCandidateLimit(int candidateLimit) {
+            this.candidateLimit = candidateLimit;
+        }
+
+        public double getMinScore() {
+            return minScore;
+        }
+
+        public void setMinScore(double minScore) {
+            this.minScore = minScore;
         }
     }
 

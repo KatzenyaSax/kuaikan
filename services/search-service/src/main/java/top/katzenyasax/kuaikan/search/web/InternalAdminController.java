@@ -16,6 +16,7 @@ import top.katzenyasax.kuaikan.search.embedding.EmbeddingClient;
 import top.katzenyasax.kuaikan.search.es.ChunkSearchHit;
 import top.katzenyasax.kuaikan.search.es.ElasticsearchGateway;
 import top.katzenyasax.kuaikan.search.service.SearchRebuildService;
+import top.katzenyasax.kuaikan.search.service.SearchService;
 import top.katzenyasax.kuaikan.search.web.dto.RebuildResult;
 
 import java.util.List;
@@ -34,15 +35,18 @@ import java.util.Locale;
 public class InternalAdminController {
 
     private final SearchRebuildService rebuildService;
+    private final SearchService searchService;
     private final ElasticsearchGateway es;
     private final EmbeddingClient embeddingClient;
     private final SearchProperties props;
 
     public InternalAdminController(SearchRebuildService rebuildService,
+                                   SearchService searchService,
                                    ElasticsearchGateway es,
                                    EmbeddingClient embeddingClient,
                                    SearchProperties props) {
         this.rebuildService = rebuildService;
+        this.searchService = searchService;
         this.es = es;
         this.embeddingClient = embeddingClient;
         this.props = props;
@@ -92,8 +96,15 @@ public class InternalAdminController {
                 yield Result.ok(es.searchPostChunksHybridRrf(
                         query, vec, List.of(), props.getEmbedding().getRrfK(), limit));
             }
+            case "HYBRID_RERANK" -> {
+                float[] vec = embeddingClient.embedOne(query);
+                int rrfDepth = Math.max(limit, props.getRerank().getCandidateLimit());
+                List<ChunkSearchHit> candidates = es.searchPostChunksHybridRrf(
+                        query, vec, List.of(), props.getEmbedding().getRrfK(), rrfDepth);
+                yield Result.ok(searchService.rerankPostHits(query, candidates, limit));
+            }
             default -> throw new BizException(CommonErrorCode.PARAM_INVALID,
-                    "mode 只能是 BM25 / VECTOR / HYBRID");
+                    "mode 只能是 BM25 / VECTOR / HYBRID / HYBRID_RERANK");
         };
     }
 
