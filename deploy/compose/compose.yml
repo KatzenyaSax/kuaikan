@@ -263,15 +263,21 @@ services:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     command:
       - --model-id
-      - BAAI/bge-reranker-base
+      - /data/model
       - --auto-truncate
+      - --tokenization-workers
+      - "2"
+      - --max-batch-tokens
+      - "2048"
+      - --max-client-batch-size
+      - "16"
       - --port
       - "80"
     restart: unless-stopped
     logging: *default-logging
     mem_limit: 1536m
     volumes:
-      - /opt/kuaikan/data/tei-reranker:/data
+      - /opt/kuaikan/data/tei-reranker-int8:/data/model:ro
     networks:
       kuaikan:
         ipv4_address: 172.30.10.22
@@ -282,7 +288,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 25
-      start_period: 180s
+      start_period: 60s
 
   # ============================================================
   # devtools（仅开发期启用，生产 up.sh all 不带它）

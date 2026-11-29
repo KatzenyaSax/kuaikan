@@ -147,11 +147,22 @@ mkdir -p "$ES_DATA"
 chown 1000:0 "$ES_DATA"
 chmod 775 "$ES_DATA"
 
-# TEI 模型权重缓存目录（P9.0 + Rerank）
+# TEI 模型权重缓存目录（P9.0 + Rerank INT8）
 TEI_DATA="${TEI_DATA_DIR:-/opt/kuaikan/data/tei}"
 mkdir -p "$TEI_DATA"
-TEI_RERANK_DATA="${TEI_RERANK_DATA_DIR:-/opt/kuaikan/data/tei-reranker}"
-mkdir -p "$TEI_RERANK_DATA"
+TEI_RERANK_DATA="${TEI_RERANK_DATA_DIR:-/opt/kuaikan/data/tei-reranker-int8}"
+mkdir -p "${TEI_RERANK_DATA}/onnx"
+RERANK_BASE_HF="https://huggingface.co/Xenova/bge-reranker-base/resolve/main"
+for f in config.json tokenizer.json tokenizer_config.json special_tokens_map.json; do
+  if [ ! -f "${TEI_RERANK_DATA}/${f}" ]; then
+    curl -fsSL "${RERANK_BASE_HF}/${f}" -o "${TEI_RERANK_DATA}/${f}.tmp"
+    mv "${TEI_RERANK_DATA}/${f}.tmp" "${TEI_RERANK_DATA}/${f}"
+  fi
+done
+if [ ! -f "${TEI_RERANK_DATA}/onnx/model.onnx" ]; then
+  curl -fsSL "${RERANK_BASE_HF}/onnx/model_int8.onnx" -o "${TEI_RERANK_DATA}/onnx/model.onnx.tmp"
+  mv "${TEI_RERANK_DATA}/onnx/model.onnx.tmp" "${TEI_RERANK_DATA}/onnx/model.onnx"
+fi
 
 case "$TARGET" in
   core)
