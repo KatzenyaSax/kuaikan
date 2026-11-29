@@ -83,9 +83,9 @@ kuaikan:
       batch-size: 16
       rrf-k: 60
       related-min-score: 0.78
-    # P9 Cross-Encoder 精排（默认指向内网 TEI bge-reranker-base）
+    # P9 Cross-Encoder 精排（默认关闭；可通过 RERANK_ENABLED=true 启用）
     rerank:
-      enabled: ${RERANK_ENABLED:true}
+      enabled: ${RERANK_ENABLED:false}
       base-url: ${RERANK_BASE_URL:http://127.0.0.1:8090}
       connect-timeout: 2s
       read-timeout: 8s

@@ -135,7 +135,7 @@ public class SearchProperties {
     }
 
     public static class Rerank {
-        private boolean enabled = true;
+        private boolean enabled = false;
         private String baseUrl = "http://127.0.0.1:8090";
         private Duration connectTimeout = Duration.ofSeconds(2);
         private Duration readTimeout = Duration.ofSeconds(8);

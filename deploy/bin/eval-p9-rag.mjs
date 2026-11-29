@@ -109,8 +109,11 @@ function evalMode(mode) {
 }
 
 try {
+  const modes = process.env.EVAL_RERANK === '1'
+    ? ['BM25', 'VECTOR', 'HYBRID', 'HYBRID_RERANK']
+    : ['BM25', 'VECTOR', 'HYBRID']
   console.log('=== P9 检索质量与服务端耗时对比（20 条跨词/自然语言问法，56 篇线上样本）===')
-  for (const mode of ['BM25', 'VECTOR', 'HYBRID', 'HYBRID_RERANK']) {
+  for (const mode of modes) {
     const r = evalMode(mode)
     console.log(
       `${r.mode.padEnd(13)} | Recall@5 = ${r.hits}/${r.total} (${r.recall5.toFixed(1)}%) | MRR@5 = ${r.mrr5.toFixed(3)} | server avg ${r.avgMs}ms/query`,

@@ -259,7 +259,7 @@ services:
       start_period: 120s
 
   tei-reranker:
-    profiles: ["core"]
+    profiles: ["rerank"]
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     command:
       - --model-id
@@ -546,7 +546,7 @@ services:
       EMBEDDING_BASE_URL: http://tei-embedding:80
       # TEI Cross-Encoder 精排：同样不放进 depends_on，停机或超时自动降级回 RRF
       RERANK_BASE_URL: http://tei-reranker:80
-      RERANK_ENABLED: ${RERANK_ENABLED:-true}
+      RERANK_ENABLED: ${RERANK_ENABLED:-false}
     depends_on:
       <<: *default-app-depends
       rmq-broker:
