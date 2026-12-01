@@ -23,7 +23,8 @@ export const HighlightedText = memo(function HighlightedText({
   const source = stripMarkdown
     ? text
         .replace(/(^|\s)#{1,6}\s+/g, '$1')
-        .replace(/\*\*|__|~~|`/g, '')
+        .replace(/\*\*|~~|`/g, '')
+        .replace(/(^|\s)__(\S(?:.*?\S)?)__(?=\s|$)/g, '$1$2')
         .replace(/\s+/g, ' ')
     : text
 

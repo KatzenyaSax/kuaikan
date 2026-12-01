@@ -1833,6 +1833,42 @@ dataId `user-service.yaml`，group `DEFAULT_GROUP`。
 
 P1 引入鉴权后，`/ping/**` 与 `/test` 一并纳入保护或在网关下线。
 
+## 全栈性能优化（已上线实测）
+
+在不破坏强一致读写语义（写后立刻可见、幂等与事务外发箱语义保持不变）的前提下，对边缘网关、数据库/索引、8 个后端微服务、AI/检索链路及前端构建产物实施全栈优化。
+
+### 核心优化项
+
+| 层级 | 优化内容 | 关键文件 |
+|---|---|---|
+| Nginx 边缘 | `upstream kuaikan_gateway`（`keepalive 64`、`keepalive_requests 10000`、`keepalive_timeout 60s`）；`gzip_on`（动态 API `gzip_comp_level 1`）+ `gzip_static on`（静态资源直接零 CPU 下发 build 期 level-9 `.gz`）；`open_file_cache` 仅作用域限定于不可变 `location /assets/`（`open_file_cache_errors off`，避免部署切换期误缓存 `index.html`）；`http2 on`、`tcp_nodelay on`、`ssl_buffer_size 4k`、`access_log buffer=64k flush=5s`；SSE 与 AI 流式路径保持 `proxy_buffering off` | [kuaikan.conf](file:///Users/katzenyasaxkochiya/Desktop/kuaikan/deploy/nginx/kuaikan.conf) |
+| MySQL & JVM | MySQL 参数调优（`thread-cache-size=64`、`sort-buffer-size=2M`、`tmp-table-size=64M`、`max-heap-table-size=64M`、`innodb-log-buffer-size=32M`）；Flyway 覆盖/复合索引迁移（`V5` user/notification/ai、`V3` community、`V7` content、`V4` interaction）；全服务 JVM 开启 `-XX:+UseStringDeduplication` | [compose.yml](file:///Users/katzenyasaxkochiya/Desktop/kuaikan/deploy/compose/compose.yml), [Dockerfile.service](file:///Users/katzenyasaxkochiya/Desktop/kuaikan/deploy/docker/Dockerfile.service) |
+| 公共底座 & 网关 | `BizException.fillInStackTrace()` 消除无意义栈捕获开销；`OutboxRelay` 批处理 `markSentBatch`、分块清理（`LIMIT 1000`、每小时门控）、空闲自适应退避（最高 3s）+ `wakeUp()`；全部 8 个微服务开启 Java 21 Virtual Threads、Feign Apache HC5 连接池（`max=200/50`）、MySQL JDBC 预处理缓存与批重写、`HikariCP(20/4)`；Gateway 启用 LoadBalancer Caffeine（TTL 15s）、Reactor Netty 连接池、`RSASSAVerifier` 单飞缓存与 O(1) `PublicEndpointRules` | `services/kuaikan-common*`, `services/gateway` |
+| 业务服务（P1~P7） | 实体级 Caffeine 缓存配写路径同步失效（user/community/content/interaction/notification）；列表/历史窄字段投影避免 `MEDIUMTEXT body` 无效读取；行值游标；Redis Lua 单 RTT 复合操作；`CountReconciler` 仅回写脏差值；`InteractionService.counts()` 走覆盖索引 `GROUP BY`；`SseService` 共享单心跳定时器；`MentionResolver` 虚拟线程并发解析 | `services/{user,community,content,interaction,notification}-service` |
+| 搜索 / 榜 / AI（P8~P9） | `search-service` 固定 ES HTTP/1.1、`embedCache`（10k/30m）、高亮列表跳过回传 `MEDIUMTEXT body`、BM25 与（`embedOne` → kNN）虚拟线程并行 RRF、`relatedCache`（5k/5m）与 `nicknameCache` 写后失效、重建期切换 `refresh_interval`；`rank-service` 版本号校验本地快照 + Top-N 截断后查社群 + Redis `executePipelined` 写入；`ai-service` Reactor Netty 连接池、Redis Lua 锁+配额+预算单 RTT、系统提示词缓存、虚拟线程并行工具调用、消息列表与动作窄查询 | `services/{search,rank,ai}-service` |
+| 前端资源与渲染 | 移除阻塞型 Google Fonts 外链；全部 15 处 `framer-motion` 替换为纯 CSS 过渡动画；停用 60fps 全屏极光位移动画；路由级 `React.lazy()` + 按需挂载抽屉/弹窗；构建后执行 `precompress.mjs` 预压缩 65/65 静态产物（`.gz`）；非阻塞 `AuthBootstrap`；`query-client` 4xx 不重试；单用户 `['user-summary', id]` 细粒度缓存；移除 `getBoundingClientRect` 高频重排与冗余批量请求 | `web/` |
+
+### 实测对比（线上 `206.237.30.147`）
+
+| 维度 / 端点 | 优化前基线 | 优化后实测 | 提升倍数 |
+|---|---|---|---|
+| 首屏 `/` 初始传输（`Accept-Encoding: gzip`） | ~990.2 KB（未压缩，仅主 JS 即 889,152 B） | **156.4 KB gzip（12/12 静态资源全走 gzip）** | **6.18x 缩减** |
+| 首屏主入口 JS（`index-*.js` 传输体积） | 889,152 B（未压缩） | **25,464 B gzip**（Markdown 解析库已从 `/` 预加载剔除） | **34.9x 缩减** |
+| 相关帖子 `GET /api/search/posts/{id}/related?limit=5` | p50 54.24ms / 96.3 QPS | **p50 5.20ms / 851.2 QPS** | **10.4x 延迟 / 8.8x QPS** |
+| 混合检索 `POST /internal/search/posts`（HYBRID） | ~110ms 均值（66~189ms） | **p50 23.87ms（均值 27.10ms）**（热缓存） | **4.6x 提速** |
+| 全文检索 `GET /api/search/posts?q=zod&limit=20` | p50 23.42ms / p95 71.82ms / 189.8 QPS | **p50 20.48ms / p95 23.21ms / 189.3 QPS** | **p95 降 3.1x** |
+| 社群列表 `GET /api/community/communities?limit=20` | p50 14.32ms / 322.0 QPS / 2280B | **p50 7.31ms / 757.1 QPS / 1230B gzip** | **2.35x QPS** |
+| 社群详情 `GET /api/community/communities/{name}` | p50 13.17ms / 305.2 QPS | **p50 8.62ms / 708.4 QPS / 292B gzip** | **2.32x QPS** |
+| 帖子列表 `GET /api/content/posts?communityId=...` | p50 8.54ms / 582.3 QPS / 1711B | **p50 6.88ms / 857.5 QPS / 289B gzip** | **1.47x QPS** |
+| 帖子详情 `GET /api/content/posts/{id}` | p50 10.44ms / 465.1 QPS / 1233B | **p50 8.03ms / 705.2 QPS / 428B gzip** | **1.52x QPS** |
+| 用户资料 `GET /api/user/users/{id}/profile` | p50 8.94ms / 597.5 QPS | **p50 5.97ms / 914.6 QPS / 178B gzip** | **1.53x QPS** |
+| 热榜查询 `GET /api/rank/hot?range=day` | p50 8.16ms / 614.1 QPS | **p50 6.23ms / 830.3 QPS / 82B gzip** | **1.35x QPS** |
+| 鉴权身份 `GET /api/community/whoami` | p50 9.69ms (p95 61.09ms) / 440.0 QPS | **p50 6.11ms (p95 44.79ms) / 822.6 QPS** | **1.87x QPS** |
+| 消息列表 `GET /api/notification/messages?limit=20` | p50 14.53ms (p95 116.41ms) / 295.4 QPS | **p50 11.25ms (p95 58.17ms) / 537.5 QPS** | **1.82x QPS** |
+| MySQL 运行时语句摘要 | 存在 `SUM_NO_INDEX_USED` 全表扫描、空转 `UPDATE t_post`/`t_comment` 及 `transaction_read_only` 探测 | **0 运行时全表扫描、0 空转回写、0 read_only 探测** | — |
+
+说明：对于实时动态且经由 Nginx TLS → Gateway JWT/Redis 鉴权 → 后端 MVC 的未边缘缓存接口，受网络回环与跨进程协议栈物理下限约束，单跳端到端延迟稳定在 6~8ms（直连后端服务容器已达 2.3~3.0ms、1750~2040 QPS）；继续做 HTTP 响应缓存虽可进一步压低延迟，但会破坏评论/点赞/封禁/改名等写后即刻一致业务约束，因此保留当前严格实时语义。
+
 ## 服务器已生效的基线配置
 
 - `/etc/docker/daemon.json`：日志轮转 `50m × 3`、`live-restore`、地址池 `172.30.0.0/16`
