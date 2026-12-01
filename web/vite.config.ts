@@ -49,25 +49,6 @@ export default defineConfig({
           if (id.includes('/@tanstack/react-query')) {
             return 'vendor-query'
           }
-          if (id.includes('/lucide-react/')) {
-            return 'vendor-icons'
-          }
-          if (
-            id.includes('/react-markdown/') ||
-            id.includes('/remark-') ||
-            id.includes('/rehype-') ||
-            id.includes('/unified/') ||
-            id.includes('/mdast-') ||
-            id.includes('/micromark') ||
-            id.includes('/hast-') ||
-            id.includes('/unist-') ||
-            id.includes('/vfile') ||
-            id.includes('/property-information/') ||
-            id.includes('/comma-separated-tokens/') ||
-            id.includes('/space-separated-tokens/')
-          ) {
-            return 'vendor-markdown'
-          }
           return undefined
         },
       },
