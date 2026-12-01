@@ -1,6 +1,8 @@
 package top.katzenyasax.kuaikan.search.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -24,6 +26,7 @@ import top.katzenyasax.kuaikan.search.web.dto.InternalSearchPostsRequest;
 import top.katzenyasax.kuaikan.search.web.dto.RelatedPostItem;
 import top.katzenyasax.kuaikan.search.web.dto.SearchPostItem;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -84,12 +87,17 @@ public class SearchService {
 
     /** 雪花 id 的字面形状。19 位十进制；不认负号、空格、科学计数法 */
     private static final Pattern SNOWFLAKE = Pattern.compile("^[0-9]{1,19}$");
+    private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
 
     private final ElasticsearchGateway es;
     private final SearchCursorCodec cursorCodec;
     private final EmbeddingClient embeddingClient;
     private final RerankClient rerankClient;
     private final SearchProperties props;
+    private final Cache<String, List<RelatedPostItem>> relatedCache = Caffeine.newBuilder()
+            .maximumSize(5_000)
+            .expireAfterWrite(Duration.ofMinutes(5))
+            .build();
 
     public SearchService(ElasticsearchGateway es,
                          SearchCursorCodec cursorCodec,
@@ -131,7 +139,7 @@ public class SearchService {
         }
 
         PostSearchPage page = execute(new PostSearchQuery(
-                searchSort, keyword, filters, searchAfter, size, true));
+                searchSort, keyword, filters, searchAfter, size, true, false));
 
         List<SearchPostItem> items = page.hits().stream().map(hit -> new SearchPostItem(
                 hit.postId(),
@@ -158,10 +166,15 @@ public class SearchService {
             throw new BizException(CommonErrorCode.PARAM_INVALID, "postId 不能为空");
         }
         int size = clampLimit(limit, 5, 10);
+        String cacheKey = safePostId + ":" + size;
+        List<RelatedPostItem> cached = relatedCache.getIfPresent(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
         try {
             List<ChunkSearchHit> hits = es.findRelatedPostsByVector(
                     safePostId, size, props.getEmbedding().getRelatedMinScore());
-            return hits.stream()
+            List<RelatedPostItem> result = hits.stream()
                     .map(h -> new RelatedPostItem(
                             h.postId(),
                             h.communityId(),
@@ -172,10 +185,17 @@ public class SearchService {
                             h.createdAt(),
                             h.score()))
                     .toList();
+            relatedCache.put(cacheKey, result);
+            return result;
         } catch (RuntimeException e) {
             log.warn("相关帖子推荐降级为空 postId={} reason={}", safePostId, e.toString());
             return List.of();
         }
+    }
+
+    /** 向量切片新增、删除或重建后失效相关帖缓存 */
+    public void evictRelatedCache() {
+        relatedCache.invalidateAll();
     }
 
     // ------------------------------------------------------------------ 对内
@@ -246,14 +266,14 @@ public class SearchService {
                 && (request.cursor() == null || request.cursor().isBlank());
         if (tryHybrid) {
             try {
-                float[] vec = embeddingClient.embedOne(keyword);
                 boolean useRerank = rerankClient.isEnabled()
                         && !"HYBRID_NO_RERANK".equalsIgnoreCase(request.mode());
                 int rrfDepth = useRerank
                         ? Math.max(size, props.getRerank().getCandidateLimit())
                         : size;
                 List<ChunkSearchHit> hybridHits = es.searchPostChunksHybridRrf(
-                        keyword, vec, filters, props.getEmbedding().getRrfK(), rrfDepth);
+                        keyword, () -> embeddingClient.embedOne(keyword),
+                        filters, props.getEmbedding().getRrfK(), rrfDepth);
                 if (useRerank) {
                     hybridHits = rerankPostHits(keyword, hybridHits, size);
                 }
@@ -305,12 +325,12 @@ public class SearchService {
         String query = requireKeyword(request.query());
         int size = clampLimit(request.limit(), 5, 8);
         try {
-            float[] vec = embeddingClient.embedOne(query);
             int rrfDepth = rerankClient.isEnabled()
                     ? Math.max(size, props.getRerank().getCandidateLimit())
                     : size;
             List<NoteChunkSearchHit> hits = es.searchNoteChunksHybridRrf(
-                    ownerId, query, vec, props.getEmbedding().getRrfK(), rrfDepth);
+                    ownerId, query, () -> embeddingClient.embedOne(query),
+                    props.getEmbedding().getRrfK(), rrfDepth);
             if (rerankClient.isEnabled()) {
                 hits = rerankNoteHits(query, hits, size);
             }
@@ -587,7 +607,7 @@ public class SearchService {
         if (text == null) {
             return null;
         }
-        return text.strip().replaceAll("\\s+", " ");
+        return MULTI_SPACE.matcher(text.strip()).replaceAll(" ");
     }
 
     /** ES 里 {@code createdAt} 是 epoch 毫秒（date），对外按 ISO-8601 本地时间给 */

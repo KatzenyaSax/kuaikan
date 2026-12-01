@@ -142,24 +142,16 @@ public class CommunityService {
         return CommunityDetail.of(community);
     }
 
-    /** 社群列表，按创建时间倒序（游标分页） */
+    /** 社群列表，按创建时间倒序（游标分页，行值比较 + 参数化 LIMIT） */
     public CommunityPage list(String cursor, Integer limit) {
         int size = Paging.normalizeLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_NEW);
 
-        LambdaQueryWrapper<Community> q = new LambdaQueryWrapper<Community>()
-                .eq(Community::getStatus, Community.STATUS_NORMAL);
-        if (c != null) {
-            LocalDateTime ts = Paging.fromMillis(c.timestampMillis());
-            // 复合游标：单列时间戳在并发建社群时会撞同一个毫秒，导致重复或跳过
-            q.and(w -> w.lt(Community::getCreatedAt, ts)
-                    .or(x -> x.eq(Community::getCreatedAt, ts).lt(Community::getId, c.id())));
-        }
-        q.orderByDesc(Community::getCreatedAt).orderByDesc(Community::getId);
+        LocalDateTime ts = c == null ? null : Paging.fromMillis(c.timestampMillis());
+        Long cursorId = c == null ? null : c.id();
+        List<Community> rows = communityMapper.pageCommunities(ts, cursorId, size + 1);
 
-        // 多取一条用来判断有没有下一页，避免额外的 count 查询
-        List<Community> rows = communityMapper.selectList(q.last("LIMIT " + (size + 1)));
-        List<CommunitySummary> items = new ArrayList<>();
+        List<CommunitySummary> items = new ArrayList<>(Math.min(rows.size(), size));
         for (int i = 0; i < rows.size() && i < size; i++) {
             items.add(CommunitySummary.of(rows.get(i)));
         }
@@ -226,11 +218,13 @@ public class CommunityService {
         }
         if (added) {
             communityMapper.incrementMemberCount(community.getId());
+            int cur = community.getMemberCount() == null ? 0 : community.getMemberCount();
+            community.setMemberCount(cur + 1);
             log.info("加入社群 id={} userId={}", community.getId(), userId);
         } else {
             log.info("已在社群，幂等返回 id={} userId={}", community.getId(), userId);
         }
-        return CommunityDetail.of(requireById(community.getId()));
+        return CommunityDetail.of(community);
     }
 
     /**
@@ -249,9 +243,11 @@ public class CommunityService {
         // 只有真的从"在社"变成"已退出"（affected=1）才扣计数，避免重复扣
         if (memberMapper.markLeft(community.getId(), userId) == 1) {
             communityMapper.decrementMemberCount(community.getId());
+            int cur = community.getMemberCount() == null ? 0 : community.getMemberCount();
+            community.setMemberCount(Math.max(0, cur - 1));
             log.info("退出社群 id={} userId={}", community.getId(), userId);
         }
-        return CommunityDetail.of(requireById(community.getId()));
+        return CommunityDetail.of(community);
     }
 
     /** 我加入的社群。按 joined_at DESC, id DESC 游标分页（见 {@link #joinedCommunities}） */
@@ -280,38 +276,28 @@ public class CommunityService {
         int size = Paging.normalizeLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, sort);
 
-        LambdaQueryWrapper<CommunityMember> q = new LambdaQueryWrapper<CommunityMember>()
-                .eq(CommunityMember::getUserId, userId)
-                .eq(CommunityMember::getStatus, CommunityMember.STATUS_ACTIVE);
-        if (c != null) {
-            LocalDateTime ts = Paging.fromMillis(c.timestampMillis());
-            q.and(w -> w.lt(CommunityMember::getJoinedAt, ts)
-                    .or(x -> x.eq(CommunityMember::getJoinedAt, ts).lt(CommunityMember::getId, c.id())));
-        }
-        q.orderByDesc(CommunityMember::getJoinedAt).orderByDesc(CommunityMember::getId);
+        LocalDateTime ts = c == null ? null : Paging.fromMillis(c.timestampMillis());
+        Long cursorId = c == null ? null : c.id();
+        List<CommunityMemberMapper.JoinedCommunityRow> rows =
+                memberMapper.pageJoinedCommunities(userId, ts, cursorId, size + 1);
+        int pageCount = Math.min(rows.size(), size);
 
-        List<CommunityMember> rows = memberMapper.selectList(q.last("LIMIT " + (size + 1)));
-        List<CommunityMember> page = rows.size() > size ? rows.subList(0, size) : rows;
-
-        List<Long> ids = page.stream().map(CommunityMember::getCommunityId).toList();
-        Map<Long, Community> byId = new HashMap<>();
-        if (!ids.isEmpty()) {
-            for (Community community : communityMapper.selectByIds(ids)) {
-                byId.put(community.getId(), community);
-            }
-        }
-        // selectByIds 不保证顺序，这里按成员行的顺序重排（游标一致性依赖它）
-        List<CommunitySummary> items = new ArrayList<>();
-        for (CommunityMember m : page) {
-            Community community = byId.get(m.getCommunityId());
-            if (community != null && Community.STATUS_NORMAL == community.getStatus()) {
-                items.add(CommunitySummary.of(community));
-            }
+        List<CommunitySummary> items = new ArrayList<>(pageCount);
+        for (int i = 0; i < pageCount; i++) {
+            CommunityMemberMapper.JoinedCommunityRow r = rows.get(i);
+            items.add(new CommunitySummary(
+                    r.id(),
+                    r.name(),
+                    r.description(),
+                    r.avatarUrl(),
+                    r.memberCount() == null ? 0 : r.memberCount(),
+                    r.ownerId(),
+                    r.createdAt()));
         }
         String next = null;
         if (rows.size() > size) {
-            CommunityMember last = page.get(page.size() - 1);
-            next = CursorCodec.encode(sort, Paging.toMillis(last.getJoinedAt()), last.getId());
+            CommunityMemberMapper.JoinedCommunityRow last = rows.get(size - 1);
+            next = CursorCodec.encode(sort, Paging.toMillis(last.joinedAt()), last.memberId());
         }
         return new CommunityPage(items, next);
     }
@@ -349,26 +335,20 @@ public class CommunityService {
      *     封禁也必须赢 —— 否则封禁就成了一条可以绕过的建议。
      */
     public MembershipResponse membership(Long communityId, Long userId) {
-        Community community = communityMapper.selectById(communityId);
-        if (community == null || Community.STATUS_NORMAL != community.getStatus()) {
+        CommunityMapper.MembershipStateRow state = communityMapper.selectMembershipStateById(communityId, userId);
+        if (state == null || state.communityStatus() == null || Community.STATUS_NORMAL != state.communityStatus()) {
             return MembershipResponse.notFound();
         }
-        boolean admin = community.getOwnerId().equals(userId);
-        if (admin) {
+        if (state.ownerId().equals(userId)) {
             return MembershipResponse.of(true, CommunityMember.ROLE_MEMBER, true);
         }
-        CommunityBan ban = banMapper.selectActive(communityId, userId);
-        if (ban != null) {
-            return MembershipResponse.banned(false, ban.getReason(), ban.getExpiresAt());
+        if (state.banId() != null) {
+            return MembershipResponse.banned(false, state.banReason(), state.banExpiresAt());
         }
-        CommunityMember member = memberMapper.selectOne(new LambdaQueryWrapper<CommunityMember>()
-                .eq(CommunityMember::getCommunityId, communityId)
-                .eq(CommunityMember::getUserId, userId)
-                .eq(CommunityMember::getStatus, CommunityMember.STATUS_ACTIVE));
-        if (member == null) {
+        if (state.memberStatus() == null) {
             return MembershipResponse.of(false, null, false);
         }
-        return MembershipResponse.of(true, member.getRole(), false);
+        return MembershipResponse.of(true, state.memberRole(), false);
     }
 
     /**

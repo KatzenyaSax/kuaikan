@@ -22,7 +22,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * 对 ES REST API 的最小封装。
@@ -112,6 +117,11 @@ public class ElasticsearchGateway {
             "postId", "communityId", "authorId", "title", "body",
             "authorNickname", "communityName", "createdAt");
 
+    /** 对外高亮列表无需回传整篇 MEDIUMTEXT body（由 highlight + no_match_size 生成摘要） */
+    private static final List<String> SEARCH_SOURCE_FIELDS_NO_BODY = List.of(
+            "postId", "communityId", "authorId", "title",
+            "authorNickname", "communityName", "createdAt");
+
     /** P9.0 公共帖子切片索引 mapping（512 维 cosine HNSW + IK） */
     private static final String POST_CHUNK_INDEX_BODY = """
             {
@@ -183,6 +193,13 @@ public class ElasticsearchGateway {
     private static final List<String> CHUNK_SOURCE_FIELDS = List.of(
             "postId", "communityId", "communityName", "authorId",
             "authorNickname", "title", "chunkText", "createdAt");
+
+    /** 相关帖推荐不需要 chunkText，避免 ES 传回大片切片正文 */
+    private static final List<String> RELATED_SOURCE_FIELDS = List.of(
+            "postId", "communityId", "communityName", "authorId",
+            "authorNickname", "title", "createdAt");
+
+    private static final ExecutorService VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     /**
      * 高亮占位符：U+E000 / U+E001（Unicode 私有使用区）。
@@ -310,6 +327,13 @@ public class ElasticsearchGateway {
      */
     public void refresh(String index) {
         postNoBody("/{index}/_refresh", index, "刷新索引 " + index);
+    }
+
+    /** 调整物理索引刷新间隔（全量重建期间可设为 -1 关掉后台刷盘，完成后恢复 1s） */
+    public void setRefreshInterval(String index, String value) {
+        String payload = write(Map.of("index", Map.of("refresh_interval", value)),
+                "更新 refresh_interval index=" + index);
+        put("/{index}/_settings", index, payload, "更新 refresh_interval index=" + index);
     }
 
     // ------------------------------------------------------------------ 文档
@@ -459,7 +483,8 @@ public class ElasticsearchGateway {
         body.put("track_total_hits", false);
         body.put("query", Map.of("bool", bool));
         body.put("sort", sortClauses(query.sort()));
-        body.put("_source", SEARCH_SOURCE_FIELDS);
+        boolean skipBody = !query.includeBody() && query.highlight();
+        body.put("_source", skipBody ? SEARCH_SOURCE_FIELDS_NO_BODY : SEARCH_SOURCE_FIELDS);
         if (!query.searchAfter().isEmpty()) {
             body.put("search_after", query.searchAfter());
         }
@@ -470,10 +495,11 @@ public class ElasticsearchGateway {
                     "fields", Map.of(
                             // 标题整段返回（0 片段），前端要的是完整标题而不是标题里的一小截
                             "title", Map.of("number_of_fragments", 0),
-                            // 正文只要一段 160 字的最佳片段，整篇正文进列表响应会膨胀几十倍
+                            // 正文只要一段 160 字的最佳片段；未命中时用 no_match_size 返回前 160 字，免回传整篇 body
                             "body", Map.of(
                                     "fragment_size", BODY_FRAGMENT_SIZE,
-                                    "number_of_fragments", 1))));
+                                    "number_of_fragments", 1,
+                                    "no_match_size", BODY_FRAGMENT_SIZE))));
         }
         return body;
     }
@@ -533,7 +559,7 @@ public class ElasticsearchGateway {
     }
 
     private int bulkPostChunkSlice(String index, List<PostChunkDocument> docs) {
-        StringBuilder ndjson = new StringBuilder(docs.size() * 2048);
+        StringBuilder ndjson = new StringBuilder(docs.size() * 8192);
         for (PostChunkDocument doc : docs) {
             ndjson.append("{\"index\":{\"_index\":")
                     .append(quote(index))
@@ -610,9 +636,23 @@ public class ElasticsearchGateway {
     public List<ChunkSearchHit> searchPostChunksHybridRrf(String query, float[] queryVector,
                                                           List<Map<String, Object>> filters,
                                                           int rrfK, int limit) {
+        return searchPostChunksHybridRrf(query, () -> queryVector, filters, rrfK, limit);
+    }
+
+    /** 并发执行 BM25 与向量获取+kNN 的 RRF 混合检索 */
+    public List<ChunkSearchHit> searchPostChunksHybridRrf(String query, Supplier<float[]> queryVectorSupplier,
+                                                          List<Map<String, Object>> filters,
+                                                          int rrfK, int limit) {
         int candidateDepth = 30;
-        List<ChunkSearchHit> bm25Hits = searchPostChunksBm25(query, filters, candidateDepth, candidateDepth);
-        List<ChunkSearchHit> knnHits = searchPostChunksKnn(queryVector, filters, candidateDepth, 60, candidateDepth);
+        CompletableFuture<List<ChunkSearchHit>> bm25Future = CompletableFuture.supplyAsync(
+                () -> searchPostChunksBm25(query, filters, candidateDepth, candidateDepth),
+                VIRTUAL_EXECUTOR);
+        CompletableFuture<List<ChunkSearchHit>> knnFuture = CompletableFuture.supplyAsync(
+                () -> searchPostChunksKnn(queryVectorSupplier.get(), filters, candidateDepth, 60, candidateDepth),
+                VIRTUAL_EXECUTOR);
+
+        List<ChunkSearchHit> bm25Hits = joinUnwrapped(bm25Future);
+        List<ChunkSearchHit> knnHits = joinUnwrapped(knnFuture);
 
         Map<String, Double> rrfScores = new LinkedHashMap<>();
         Map<String, ChunkSearchHit> bestMeta = new LinkedHashMap<>();
@@ -660,7 +700,7 @@ public class ElasticsearchGateway {
         body.put("size", k);
         body.put("track_total_hits", false);
         body.put("knn", knn);
-        body.put("_source", CHUNK_SOURCE_FIELDS);
+        body.put("_source", RELATED_SOURCE_FIELDS);
 
         String response = postForBody(
                 uri -> uri.path("/{index}/_search").build(IndexNames.POST_CHUNK_READ),
@@ -795,7 +835,7 @@ public class ElasticsearchGateway {
     }
 
     private int bulkNoteChunkSlice(String index, List<NoteChunkDocument> docs) {
-        StringBuilder ndjson = new StringBuilder(docs.size() * 2048);
+        StringBuilder ndjson = new StringBuilder(docs.size() * 8192);
         for (NoteChunkDocument doc : docs) {
             ndjson.append("{\"index\":{\"_index\":")
                     .append(quote(index))
@@ -824,41 +864,54 @@ public class ElasticsearchGateway {
     /** 个人私密笔记应用层 RRF 混合检索（双路强制 term(ownerId) 硬隔离，按 noteId 归并） */
     public List<NoteChunkSearchHit> searchNoteChunksHybridRrf(String ownerId, String query,
                                                               float[] queryVector, int rrfK, int limit) {
+        return searchNoteChunksHybridRrf(ownerId, query, () -> queryVector, rrfK, limit);
+    }
+
+    /** 并发执行个人私密笔记 BM25 与向量获取+kNN RRF 混合检索 */
+    public List<NoteChunkSearchHit> searchNoteChunksHybridRrf(String ownerId, String query,
+                                                              Supplier<float[]> queryVectorSupplier,
+                                                              int rrfK, int limit) {
         int depth = 24;
         Map<String, Object> ownerFilter = Map.of("term", Map.of("ownerId", ownerId));
 
-        // 1. BM25 路
-        Map<String, Object> bm25Body = new LinkedHashMap<>();
-        bm25Body.put("size", depth);
-        bm25Body.put("track_total_hits", false);
-        bm25Body.put("query", Map.of("bool", Map.of(
-                "must", List.of(Map.of("multi_match", Map.of(
-                        "query", query,
-                        "fields", List.of("title^3", "chunkText^1"),
-                        "type", "best_fields"))),
-                "filter", List.of(ownerFilter))));
-        bm25Body.put("_source", List.of("noteId", "title", "chunkText", "updatedAt"));
-        String bm25Resp = postForBody(
-                uri -> uri.path("/{index}/_search").build(IndexNames.NOTE_CHUNK_READ),
-                write(bm25Body, "笔记 BM25 检索"), "笔记 BM25 检索");
-        List<NoteChunkSearchHit> bm25Hits = parseAndDedupeNoteHits(bm25Resp, depth);
+        CompletableFuture<List<NoteChunkSearchHit>> bm25Future = CompletableFuture.supplyAsync(() -> {
+            Map<String, Object> bm25Body = new LinkedHashMap<>();
+            bm25Body.put("size", depth);
+            bm25Body.put("track_total_hits", false);
+            bm25Body.put("query", Map.of("bool", Map.of(
+                    "must", List.of(Map.of("multi_match", Map.of(
+                            "query", query,
+                            "fields", List.of("title^3", "chunkText^1"),
+                            "type", "best_fields"))),
+                    "filter", List.of(ownerFilter))));
+            bm25Body.put("_source", List.of("noteId", "title", "chunkText", "updatedAt"));
+            String bm25Resp = postForBody(
+                    uri -> uri.path("/{index}/_search").build(IndexNames.NOTE_CHUNK_READ),
+                    write(bm25Body, "笔记 BM25 检索"), "笔记 BM25 检索");
+            return parseAndDedupeNoteHits(bm25Resp, depth);
+        }, VIRTUAL_EXECUTOR);
 
-        // 2. kNN 路
-        Map<String, Object> knn = new LinkedHashMap<>();
-        knn.put("field", "embedding");
-        knn.put("query_vector", queryVector);
-        knn.put("k", depth);
-        knn.put("num_candidates", 48);
-        knn.put("filter", ownerFilter);
-        Map<String, Object> knnBody = new LinkedHashMap<>();
-        knnBody.put("size", depth);
-        knnBody.put("track_total_hits", false);
-        knnBody.put("knn", knn);
-        knnBody.put("_source", List.of("noteId", "title", "chunkText", "updatedAt"));
-        String knnResp = postForBody(
-                uri -> uri.path("/{index}/_search").build(IndexNames.NOTE_CHUNK_READ),
-                write(knnBody, "笔记 kNN 检索"), "笔记 kNN 检索");
-        List<NoteChunkSearchHit> knnHits = parseAndDedupeNoteHits(knnResp, depth);
+        CompletableFuture<List<NoteChunkSearchHit>> knnFuture = CompletableFuture.supplyAsync(() -> {
+            float[] queryVector = queryVectorSupplier.get();
+            Map<String, Object> knn = new LinkedHashMap<>();
+            knn.put("field", "embedding");
+            knn.put("query_vector", queryVector);
+            knn.put("k", depth);
+            knn.put("num_candidates", 48);
+            knn.put("filter", ownerFilter);
+            Map<String, Object> knnBody = new LinkedHashMap<>();
+            knnBody.put("size", depth);
+            knnBody.put("track_total_hits", false);
+            knnBody.put("knn", knn);
+            knnBody.put("_source", List.of("noteId", "title", "chunkText", "updatedAt"));
+            String knnResp = postForBody(
+                    uri -> uri.path("/{index}/_search").build(IndexNames.NOTE_CHUNK_READ),
+                    write(knnBody, "笔记 kNN 检索"), "笔记 kNN 检索");
+            return parseAndDedupeNoteHits(knnResp, depth);
+        }, VIRTUAL_EXECUTOR);
+
+        List<NoteChunkSearchHit> bm25Hits = joinUnwrapped(bm25Future);
+        List<NoteChunkSearchHit> knnHits = joinUnwrapped(knnFuture);
 
         // 3. RRF 融合
         Map<String, Double> rrfScores = new LinkedHashMap<>();
@@ -1035,6 +1088,17 @@ public class ElasticsearchGateway {
         }
         String flat = body.strip().replace('\n', ' ');
         return flat.length() <= 300 ? flat : flat.substring(0, 300) + "…";
+    }
+
+    private static <T> T joinUnwrapped(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException re) {
+                throw re;
+            }
+            throw e;
+        }
     }
 
     private static Map<String, Object> addAliasAction(String index, String alias) {

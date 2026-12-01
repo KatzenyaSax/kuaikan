@@ -105,8 +105,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollow> {
             JOIN t_user u ON u.id = f.followee_id
             WHERE f.follower_id = #{followerId}
             <if test="cursorAt != null">
-              AND (f.created_at &lt; #{cursorAt}
-                   OR (f.created_at = #{cursorAt} AND f.id &lt; #{cursorId}))
+              AND (f.created_at, f.id) &lt; (#{cursorAt}, #{cursorId})
             </if>
             ORDER BY f.created_at DESC, f.id DESC
             LIMIT #{limit}
@@ -126,8 +125,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollow> {
             JOIN t_user u ON u.id = f.follower_id
             WHERE f.followee_id = #{followeeId}
             <if test="cursorAt != null">
-              AND (f.created_at &lt; #{cursorAt}
-                   OR (f.created_at = #{cursorAt} AND f.id &lt; #{cursorId}))
+              AND (f.created_at, f.id) &lt; (#{cursorAt}, #{cursorId})
             </if>
             ORDER BY f.created_at DESC, f.id DESC
             LIMIT #{limit}

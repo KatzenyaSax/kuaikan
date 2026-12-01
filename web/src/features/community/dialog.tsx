@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion } from 'framer-motion'
 import { X } from 'lucide-react'
 import { Button } from '@/shared/ui/button'
 import { cn } from '@/shared/lib/cn'
@@ -32,57 +31,48 @@ export function Dialog({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  if (!open) return null
+
   const content = (
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="fixed inset-0 bg-black/60 backdrop-blur-md"
-          />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            data-testid={testId}
-            initial={{ opacity: 0, scale: 0.94, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 8 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-            className={cn(
-              'glass-panel-strong relative z-10 w-full max-w-lg overflow-hidden rounded-3xl shadow-2xl',
-              className,
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        onClick={onClose}
+        className="animate-kk-fade-in fixed inset-0 bg-black/60 backdrop-blur-md"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        data-testid={testId}
+        className={cn(
+          'glass-panel-strong animate-kk-scale-in relative z-10 w-full max-w-lg overflow-hidden rounded-3xl shadow-2xl',
+          className,
+        )}
+      >
+        <div
+          className="h-[2px] w-full"
+          style={{ background: 'var(--accent-gradient)' }}
+        />
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-glass)] px-6 py-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-foreground">{title}</h2>
+            {description && (
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {description}
+              </p>
             )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭弹窗"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
           >
-            <div
-              className="h-[2px] w-full"
-              style={{ background: 'var(--accent-gradient)' }}
-            />
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-glass)] px-6 py-4">
-              <div>
-                <h2 className="font-display text-base font-bold text-foreground">{title}</h2>
-                {description && (
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {description}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="关闭弹窗"
-                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="p-6">{children}</div>
-          </motion.div>
+            <X className="h-4 w-4" />
+          </button>
         </div>
-      )}
-    </AnimatePresence>
+        <div className="p-6">{children}</div>
+      </div>
+    </div>
   )
 
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content

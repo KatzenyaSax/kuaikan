@@ -208,6 +208,7 @@ export function FollowingPage() {
                       isPending={singleFeed.isPending}
                       testId="following-author-posts"
                       emptyTitle="ta 还没有发过帖子"
+                      knownAuthors={[selectedUser]}
                     />
                     {singleFeed.hasNextPage && (
                       <div className="text-center">
@@ -234,6 +235,7 @@ export function FollowingPage() {
                   isPending={allFeed.isPending}
                   testId="following-posts"
                   emptyTitle="关注的作者们最近还没有发帖"
+                  knownAuthors={followingUsers}
                 />
                 {allFeed.hasNextPage && (
                   <div className="text-center">

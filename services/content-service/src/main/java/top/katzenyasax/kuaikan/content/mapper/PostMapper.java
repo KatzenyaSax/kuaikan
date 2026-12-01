@@ -24,7 +24,7 @@ public interface PostMapper extends BaseMapper<Post> {
      * 单列 created_at 不够：并发发帖会撞同一个毫秒，只比时间会重复或跳过。
      */
     @Select("""
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE community_id = #{communityId} AND status = 1
             ORDER BY created_at DESC, id DESC
             LIMIT #{limit}
@@ -33,7 +33,7 @@ public interface PostMapper extends BaseMapper<Post> {
 
     /** 后续页。参数是上一页最后一行的 (created_at, id) */
     @Select("""
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE community_id = #{communityId} AND status = 1
               AND (created_at, id) < (#{createdAt}, #{id})
             ORDER BY created_at DESC, id DESC
@@ -44,14 +44,8 @@ public interface PostMapper extends BaseMapper<Post> {
                          @Param("id") Long id,
                          @Param("limit") int limit);
 
-    /**
-     * 某个作者的时间线第一页（用户主页「ta 发的帖子」与 /following 单人筛选）。
-     *
-     * 走 {@code idx_author_created (author_id, created_at, id)}：等值前缀 + 排序键
-     * 都被覆盖，不需要额外排序。**零 DDL**（见 p55-social.md §5.4）。
-     */
     @Select("""
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE author_id = #{authorId} AND status = 1
             ORDER BY created_at DESC, id DESC
             LIMIT #{limit}
@@ -60,7 +54,7 @@ public interface PostMapper extends BaseMapper<Post> {
 
     /** 某个作者的后续页。参数是上一页最后一行的 (created_at, id) */
     @Select("""
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE author_id = #{authorId} AND status = 1
               AND (created_at, id) < (#{createdAt}, #{id})
             ORDER BY created_at DESC, id DESC
@@ -71,17 +65,9 @@ public interface PostMapper extends BaseMapper<Post> {
                                  @Param("id") Long id,
                                  @Param("limit") int limit);
 
-    /**
-     * 一批作者的时间线第一页（/following 的「全部关注」）。
-     *
-     * {@code IN (...)} 会对每个 author_id 各做一次 idx_author_created 的范围扫描再归并；
-     * 单批 200 个作者在 1 万用户规模下是毫秒级，而且全在本地 schema 内（ADR 0006）。
-     *
-     * 调用方必须先剔除空列表：空 {@code IN ()} 是 SQL 语法错误。
-     */
     @Select("""
             <script>
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE status = 1 AND author_id IN
             <foreach collection="authorIds" item="authorId" open="(" separator="," close=")">
               #{authorId}
@@ -96,7 +82,7 @@ public interface PostMapper extends BaseMapper<Post> {
     /** 一批作者的后续页。游标仍是 (created_at, id)，与单作者列表完全一致 */
     @Select("""
             <script>
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE status = 1 AND author_id IN
             <foreach collection="authorIds" item="authorId" open="(" separator="," close=")">
               #{authorId}
@@ -111,19 +97,9 @@ public interface PostMapper extends BaseMapper<Post> {
                                   @Param("id") Long id,
                                   @Param("limit") int limit);
 
-    /**
-     * 批量按 id 查帖子。只返回**存在且未删除**（{@code status = 1}）的。
-     *
-     * 给「我的收藏」用：前端按 {@code Map<postId, PostSummary>} 映射，
-     * 缺席的 postId 就是「这篇帖子已被删」—— 于是删帖占位不需要额外的字段。
-     * 这也是为什么这里必须过滤 status，而不能把已删帖一起返回。
-     *
-     * 主键 IN 查询，无额外过滤列，走 PRIMARY。加 ORDER BY 只是为了响应确定，
-     * 调用方不应依赖这个顺序（顺序由收藏列表给出）。
-     */
     @Select("""
             <script>
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE status = 1 AND id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             ORDER BY created_at DESC, id DESC
@@ -131,20 +107,35 @@ public interface PostMapper extends BaseMapper<Post> {
             """)
     List<Post> selectByIdsNormal(@Param("ids") List<Long> ids);
 
-    /**
-     * 全站最新帖（跨社群）。首页用。
-     *
-     * 走 {@code idx_community_created} 用不上（没有 community_id 前缀），
-     * 所以这里会扫全表排序。P3 的数据量可以接受；
-     * 数据长大后要加一张"最新帖"的物化表或走 Redis ZSet（P5 的 rank 服务）。
-     */
     @Select("""
-            SELECT * FROM t_post
+            SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE status = 1
             ORDER BY created_at DESC, id DESC
             LIMIT #{limit}
             """)
     List<Post> latestPosts(@Param("limit") int limit);
+
+    /** 窄投影元信息：免拉 MEDIUMTEXT body */
+    @Select("SELECT id, community_id, author_id, title, status, share_count FROM t_post WHERE id = #{id}")
+    Post selectMetaById(@Param("id") Long id);
+
+    /** 内部目标快照用：只截前 200 字符正文，避免传输整篇 MEDIUMTEXT */
+    @Select("SELECT id, community_id, author_id, title, LEFT(body, 200) AS body, status FROM t_post WHERE id = #{id}")
+    Post selectTargetMetaById(@Param("id") Long id);
+
+    @Select("SELECT share_count FROM t_post WHERE id = #{id}")
+    Long selectShareCount(@Param("id") Long id);
+
+    @Update("""
+            UPDATE t_post
+            SET comment_count = comment_count + 1,
+                last_interaction_at = CASE
+                    WHEN last_interaction_at IS NULL OR last_interaction_at < #{at} THEN #{at}
+                    ELSE last_interaction_at
+                END
+            WHERE id = #{id}
+            """)
+    int incrementCommentCountAndTouch(@Param("id") Long id, @Param("at") LocalDateTime at);
 
     /**
      * 评论数 ±1。**相对更新，绝不读-改-写**（同 member_count 的理由）。
@@ -212,20 +203,26 @@ public interface PostMapper extends BaseMapper<Post> {
      */
     @Select("""
             <script>
-            SELECT * FROM (
+            (
               SELECT id, title, author_id, community_id, comment_count, like_count,
                      favorite_count, view_count, share_count, last_interaction_at, created_at
               FROM t_post
               WHERE status = 1 AND created_at &gt;= #{since}
               <if test="cursor != null"> AND id &lt; #{cursor} </if>
-              UNION
+              ORDER BY id DESC
+              LIMIT #{limit}
+            )
+            UNION
+            (
               SELECT id, title, author_id, community_id, comment_count, like_count,
                      favorite_count, view_count, share_count, last_interaction_at, created_at
               FROM t_post
               WHERE status = 1 AND last_interaction_at &gt;= #{since}
               <if test="cursor != null"> AND id &lt; #{cursor} </if>
-            ) x
-            ORDER BY x.id DESC
+              ORDER BY id DESC
+              LIMIT #{limit}
+            )
+            ORDER BY id DESC
             LIMIT #{limit}
             </script>
             """)

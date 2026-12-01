@@ -71,6 +71,7 @@ public class SearchRebuildService {
     private final MarkdownChunker chunker;
     private final EmbeddingClient embeddingClient;
     private final AiNoteClient aiNoteClient;
+    private final SearchService searchService;
 
     public SearchRebuildService(ElasticsearchGateway es,
                                 DirectoryService directory,
@@ -78,7 +79,8 @@ public class SearchRebuildService {
                                 SearchProperties props,
                                 MarkdownChunker chunker,
                                 EmbeddingClient embeddingClient,
-                                AiNoteClient aiNoteClient) {
+                                AiNoteClient aiNoteClient,
+                                SearchService searchService) {
         this.es = es;
         this.directory = directory;
         this.contentClient = contentClient;
@@ -86,6 +88,7 @@ public class SearchRebuildService {
         this.chunker = chunker;
         this.embeddingClient = embeddingClient;
         this.aiNoteClient = aiNoteClient;
+        this.searchService = searchService;
     }
 
     public RebuildResult rebuild() {
@@ -96,7 +99,9 @@ public class SearchRebuildService {
 
         boolean switched = false;
         try {
+            es.setRefreshInterval(index, "-1");
             long indexed = loadAll(index);
+            es.setRefreshInterval(index, "1s");
             es.refresh(index);
 
             Set<String> oldIndices = new LinkedHashSet<>();
@@ -134,7 +139,9 @@ public class SearchRebuildService {
 
         boolean switched = false;
         try {
+            es.setRefreshInterval(index, "-1");
             long indexed = loadAllPostChunks(index);
+            es.setRefreshInterval(index, "1s");
             es.refresh(index);
 
             Set<String> oldIndices = new LinkedHashSet<>();
@@ -144,6 +151,7 @@ public class SearchRebuildService {
 
             es.switchAliases(index, oldIndices, IndexNames.POST_CHUNK_READ, IndexNames.POST_CHUNK_WRITE);
             switched = true;
+            searchService.evictRelatedCache();
 
             for (String old : oldIndices) {
                 es.deleteIndexQuietly(old);
@@ -171,7 +179,9 @@ public class SearchRebuildService {
 
         boolean switched = false;
         try {
+            es.setRefreshInterval(index, "-1");
             long indexed = loadAllNoteChunks(index);
+            es.setRefreshInterval(index, "1s");
             es.refresh(index);
 
             Set<String> oldIndices = new LinkedHashSet<>();

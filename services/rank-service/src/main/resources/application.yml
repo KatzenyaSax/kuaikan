@@ -5,7 +5,17 @@ server:
 spring:
   application:
     name: rank-service
+  threads:
+    virtual:
+      enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 4
   cloud:
+    loadbalancer:
+      cache:
+        ttl: 15s
     nacos:
       discovery:
         server-addr: ${NACOS_ADDR:127.0.0.1:8848}
@@ -14,6 +24,11 @@ spring:
         metadata:
           version: ${APP_VERSION:dev}
     openfeign:
+      httpclient:
+        hc5:
+          enabled: true
+          max-connections: 200
+          max-connections-per-route: 50
       client:
         config:
           default:

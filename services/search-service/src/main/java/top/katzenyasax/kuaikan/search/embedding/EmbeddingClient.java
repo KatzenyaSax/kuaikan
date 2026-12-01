@@ -3,6 +3,8 @@ package top.katzenyasax.kuaikan.search.embedding;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -13,6 +15,7 @@ import top.katzenyasax.kuaikan.search.config.SearchProperties;
 
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -34,11 +37,17 @@ public class EmbeddingClient {
     private final RestClient rest;
     private final ObjectMapper json;
     private final SearchProperties.Embedding config;
+    /** 文本 -> 固定向量是确定性纯函数，缓存查询词向量可消除重复 TEI 推理开销 */
+    private final Cache<String, float[]> embedCache = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterWrite(Duration.ofMinutes(30))
+            .build();
 
     public EmbeddingClient(ObjectMapper json, SearchProperties props) {
         this.json = json;
         this.config = props.getEmbedding();
         HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(config.getConnectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
@@ -50,10 +59,19 @@ public class EmbeddingClient {
                 .build();
     }
 
-    /** 将单条文本编码为向量 */
+    /** 将单条文本编码为向量（只读返回数组，禁止调用方原地修改） */
     public float[] embedOne(String text) {
-        List<float[]> vectors = embed(List.of(text == null ? "" : text));
-        return vectors.get(0);
+        String key = text == null ? "" : text.strip();
+        float[] cached = embedCache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
+        }
+        List<float[]> vectors = embed(List.of(key));
+        float[] vec = vectors.get(0);
+        if (vec != null && vec.length > 0) {
+            embedCache.put(key, vec);
+        }
+        return vec;
     }
 
     /** 按配置的 batchSize 分批请求，返回与入参一一对应的向量列表 */

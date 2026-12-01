@@ -37,6 +37,7 @@ public class ElasticsearchConfig {
     @Bean
     public RestClient elasticsearchRestClient(SearchProperties props) {
         HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(props.getConnectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);

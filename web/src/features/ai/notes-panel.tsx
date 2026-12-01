@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useDeferredValue, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+
+const REMARK_PLUGINS = [remarkGfm]
 import { Eye, FileText, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
   createNote,
@@ -40,6 +42,7 @@ function NoteEditor({
   const [content, setContent] = useState(initialContent)
   const [enabled, setEnabled] = useState(initialEnabled)
   const [preview, setPreview] = useState(false)
+  const deferredContent = useDeferredValue(content)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -92,8 +95,8 @@ function NoteEditor({
           data-testid="ai-note-preview"
           className="prose-aurora min-h-[220px] rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
         >
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {content || '*（暂无正文）*'}
+          <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>
+            {deferredContent || '*（暂无正文）*'}
           </ReactMarkdown>
         </div>
       ) : (

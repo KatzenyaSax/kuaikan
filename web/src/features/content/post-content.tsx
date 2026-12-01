@@ -1,5 +1,7 @@
+import { memo } from 'react'
 import { Link } from 'react-router'
 import ReactMarkdown from 'react-markdown'
+import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Clock, Eye, ShieldBan, Trash2 } from 'lucide-react'
 import type { PostDetail, UserSummary } from '@/features/content/api'
@@ -8,7 +10,12 @@ import { Avatar } from '@/shared/ui/avatar'
 import { Button } from '@/shared/ui/button'
 import { absoluteDateTime } from '@/shared/lib/time'
 
-export function PostContent({
+const REMARK_PLUGINS = [remarkGfm]
+const MARKDOWN_COMPONENTS: Components = {
+  img: ({ ...props }) => <img loading="lazy" decoding="async" {...props} />,
+}
+
+export const PostContent = memo(function PostContent({
   post,
   author,
   followState,
@@ -138,8 +145,10 @@ export function PostContent({
 
       {/* Markdown 正文 */}
       <div data-testid="post-body" className="prose-aurora">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{post.body ?? ''}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
+          {post.body ?? ''}
+        </ReactMarkdown>
       </div>
     </article>
   )
-}
+})

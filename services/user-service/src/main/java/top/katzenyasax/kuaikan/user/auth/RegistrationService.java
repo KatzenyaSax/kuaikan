@@ -5,13 +5,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import top.katzenyasax.kuaikan.common.error.AuthErrorCode;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.user.config.AuthProperties;
 import top.katzenyasax.kuaikan.user.domain.User;
 import top.katzenyasax.kuaikan.user.domain.UserStatus;
 import top.katzenyasax.kuaikan.user.mapper.UserMapper;
+import top.katzenyasax.kuaikan.user.service.UserSummaryCache;
 import top.katzenyasax.kuaikan.user.web.dto.RegisterRequest;
 import top.katzenyasax.kuaikan.user.web.dto.RegisterResponse;
 
@@ -28,17 +29,23 @@ public class RegistrationService {
     private final VerificationMailService mailService;
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
+    private final TransactionTemplate tx;
+    private final UserSummaryCache userSummaryCache;
 
     public RegistrationService(AuthProperties props,
                                VerificationCodeService codeService,
                                VerificationMailService mailService,
                                UserMapper userMapper,
-                               PasswordEncoder passwordEncoder) {
+                               PasswordEncoder passwordEncoder,
+                               TransactionTemplate tx,
+                               UserSummaryCache userSummaryCache) {
         this.props = props;
         this.codeService = codeService;
         this.mailService = mailService;
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
+        this.tx = tx;
+        this.userSummaryCache = userSummaryCache;
     }
 
     /** 发送注册验证码 */
@@ -50,13 +57,8 @@ public class RegistrationService {
     }
 
     /**
-     * 注册。
-     *
-     * 顺序有意为之：**先校验验证码，再查邮箱是否已存在**。
-     * 反过来的话，未持有验证码的人也能通过"是否已注册"的响应探测邮箱，
-     * 等于把防用户枚举的目的绕过了。
+     * 注册：Redis 验证码校验与 BCrypt 哈希均在事务外执行，不占用 DB 连接。
      */
-    @Transactional
     public RegisterResponse register(RegisterRequest request) {
         requireRegisterEnabled();
 
@@ -71,11 +73,11 @@ public class RegistrationService {
         user.setStatus(UserStatus.NORMAL.code());
 
         try {
-            userMapper.insert(user);
+            tx.executeWithoutResult(s -> userMapper.insert(user));
         } catch (DuplicateKeyException e) {
-            // 唯一索引兜底并发：两个人同时用同一邮箱注册时，只有一个能成功
             throw new BizException(AuthErrorCode.EMAIL_TAKEN);
         }
+        userSummaryCache.evict(user.getId());
 
         log.info("注册成功 userId={} email={}", user.getId(), maskEmail(email));
         return new RegisterResponse(user.getId(), user.getEmail(), user.getNickname(),

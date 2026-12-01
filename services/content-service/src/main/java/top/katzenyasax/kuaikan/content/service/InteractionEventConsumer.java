@@ -79,49 +79,46 @@ public class InteractionEventConsumer {
 
         Long targetId = Long.parseLong(event.targetId());
         int delta = event.change() == InteractionChange.Change.ADDED ? 1 : -1;
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS);
 
         int rows = switch (event.kind()) {
             case LIKE -> event.targetType() == InteractionChange.TargetType.POST
-                    ? projectionMapper.applyPostLike(targetId, delta)
+                    ? projectionMapper.applyPostLikeAndTouch(targetId, delta, now)
                     : projectionMapper.applyCommentLike(targetId, delta);
-            case FAVORITE -> projectionMapper.applyPostFavorite(targetId, delta);
+            case FAVORITE -> projectionMapper.applyPostFavoriteAndTouch(targetId, delta, now);
         };
         if (rows == 0) {
-            // 目标已被删除，或计数已经在下界（重复的 REMOVED）。
-            // 不是错误：事实仍然算数，对账会把它算进去。
             log.warn("计数未更新（目标不存在或已在下界）eventId={} target={}:{}",
                     event.eventId(), event.targetType(), targetId);
         }
-        touchPost(targetId, event.targetType());
+        if (event.targetType() == InteractionChange.TargetType.COMMENT) {
+            touchCommentPost(targetId, now);
+        } else if (rows == 0) {
+            touchPostDirect(targetId, now);
+        }
         log.info("事件已消费 eventId={} kind={} change={} target={}:{}",
                 event.eventId(), event.kind(), event.change(), event.targetType(), targetId);
         return true;
     }
 
-    /**
-     * 刷新帖子的最后互动时刻 —— 热度用它当衰减基准。
-     *
-     * 点赞的是**评论**时，要把时间记到它所属的**帖子**上：热度是对帖子算的。
-     * 这会多一次 SELECT（查评论拿 postId）。可以接受：事件消费是异步的，
-     * 而热度的准确性靠这一列。
-     *
-     * 任何失败都只记 WARN：**计数投影已经成功了**，不能因为这一列没更新
-     * 就让整条事件重投——那会把计数重复加上去。
-     */
-    private void touchPost(Long targetId, InteractionChange.TargetType targetType) {
+    private void touchCommentPost(Long commentId, LocalDateTime now) {
         try {
-            Long postId = targetId;
-            if (targetType == InteractionChange.TargetType.COMMENT) {
-                Comment comment = commentMapper.selectById(targetId);
-                if (comment == null) {
-                    return;
-                }
-                postId = comment.getPostId();
+            Long postId = commentMapper.selectPostIdById(commentId);
+            if (postId != null) {
+                postMapper.touchLastInteraction(postId, now);
             }
-            postMapper.touchLastInteraction(postId, LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
         } catch (Exception e) {
-            log.warn("刷新 last_interaction_at 失败 target={}:{} 原因={}",
-                    targetType, targetId, e.toString());
+            log.warn("刷新 last_interaction_at 失败 target=COMMENT:{} 原因={}",
+                    commentId, e.toString());
+        }
+    }
+
+    private void touchPostDirect(Long postId, LocalDateTime now) {
+        try {
+            postMapper.touchLastInteraction(postId, now);
+        } catch (Exception e) {
+            log.warn("刷新 last_interaction_at 失败 target=POST:{} 原因={}",
+                    postId, e.toString());
         }
     }
 }

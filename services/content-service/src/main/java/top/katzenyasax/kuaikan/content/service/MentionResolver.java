@@ -1,5 +1,6 @@
 package top.katzenyasax.kuaikan.content.service;
 
+import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +18,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -68,10 +72,12 @@ public class MentionResolver {
 
     /** 正文里最多解析这么多个候选。再多就是刷屏，不是正常评论 */
     private static final int MAX_CANDIDATES = 5;
+    private static final ExecutorService VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final UserDirectoryClient userDirectoryClient;
     private final CommunityMembershipClient membershipClient;
     private final ObjectMapper objectMapper;
+    private final JavaType mentionListType;
 
     public MentionResolver(UserDirectoryClient userDirectoryClient,
                            CommunityMembershipClient membershipClient,
@@ -79,6 +85,8 @@ public class MentionResolver {
         this.userDirectoryClient = userDirectoryClient;
         this.membershipClient = membershipClient;
         this.objectMapper = objectMapper;
+        this.mentionListType = objectMapper.getTypeFactory()
+                .constructCollectionType(List.class, MentionView.class);
     }
 
     /**
@@ -110,12 +118,23 @@ public class MentionResolver {
         }
 
         List<MentionView> out = new ArrayList<>(byNickname.size());
-        for (Map.Entry<String, UserSummaryView> e : byNickname.entrySet()) {
-            UserSummaryView u = e.getValue();
-            if (!isMember(communityId, u.userId())) {
-                continue;
+        if (byNickname.size() == 1) {
+            Map.Entry<String, UserSummaryView> e = byNickname.entrySet().iterator().next();
+            if (isMember(communityId, e.getValue().userId())) {
+                out.add(new MentionView(String.valueOf(e.getValue().userId()), e.getKey()));
             }
-            out.add(new MentionView(String.valueOf(u.userId()), e.getKey()));
+            return out;
+        }
+        List<Map.Entry<String, UserSummaryView>> entries = new ArrayList<>(byNickname.entrySet());
+        List<CompletableFuture<Boolean>> futures = entries.stream()
+                .map(e -> CompletableFuture.supplyAsync(
+                        () -> isMember(communityId, e.getValue().userId()), VIRTUAL_EXECUTOR))
+                .toList();
+        for (int i = 0; i < entries.size(); i++) {
+            if (Boolean.TRUE.equals(futures.get(i).join())) {
+                Map.Entry<String, UserSummaryView> e = entries.get(i);
+                out.add(new MentionView(String.valueOf(e.getValue().userId()), e.getKey()));
+            }
         }
         return out;
     }
@@ -177,8 +196,7 @@ public class MentionResolver {
             return List.of();
         }
         try {
-            return objectMapper.readValue(json,
-                    objectMapper.getTypeFactory().constructCollectionType(List.class, MentionView.class));
+            return objectMapper.readValue(json, mentionListType);
         } catch (Exception e) {
             log.warn("mentions JSON 解析失败，按无 @ 处理：{}", e.toString());
             return List.of();

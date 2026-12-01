@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
-import { AnimatePresence, motion } from 'framer-motion'
 import {
   ArrowRight,
   Compass,
@@ -74,28 +73,21 @@ export function CommandPalette({
     goTo(`/search?q=${encodeURIComponent(q)}`)
   }
 
-  const content = (
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[11vh]">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="fixed inset-0 bg-black/60 backdrop-blur-md"
-          />
+  if (!open) return null
 
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="全局命令搜索面板"
-            initial={{ opacity: 0, y: -18, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -12, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-            className="glass-panel-strong relative z-10 w-full max-w-2xl overflow-hidden rounded-3xl shadow-2xl"
-          >
+  const content = (
+    <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[11vh]">
+      <div
+        onClick={onClose}
+        className="animate-kk-fade-in fixed inset-0 bg-black/60 backdrop-blur-md"
+      />
+
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局命令搜索面板"
+        className="glass-panel-strong animate-kk-scale-in relative z-10 w-full max-w-2xl overflow-hidden rounded-3xl shadow-2xl"
+      >
             {/* 顶部流光细线 */}
             <div
               className="h-[2px] w-full"
@@ -269,10 +261,8 @@ export function CommandPalette({
               </span>
               <span className="font-mono">ESC 关闭</span>
             </div>
-          </motion.div>
+          </div>
         </div>
-      )}
-    </AnimatePresence>
   )
 
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content

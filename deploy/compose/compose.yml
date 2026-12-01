@@ -60,6 +60,11 @@ services:
       - --innodb-buffer-pool-size=512M
       - --max-connections=300
       - --skip-name-resolve
+      - --thread-cache-size=64
+      - --sort-buffer-size=2M
+      - --tmp-table-size=64M
+      - --max-heap-table-size=64M
+      - --innodb-log-buffer-size=32M
     volumes:
       - /opt/kuaikan/data/mysql:/var/lib/mysql
       - ./mysql/init:/docker-entrypoint-initdb.d:ro

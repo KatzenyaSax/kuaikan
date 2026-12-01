@@ -3,13 +3,66 @@ package top.katzenyasax.kuaikan.community.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 import top.katzenyasax.kuaikan.community.domain.CommunityMember;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Mapper
 public interface CommunityMemberMapper extends BaseMapper<CommunityMember> {
+
+    record JoinedCommunityRow(
+            Long memberId,
+            LocalDateTime joinedAt,
+            Long id,
+            String name,
+            String description,
+            String avatarUrl,
+            Integer memberCount,
+            Long ownerId,
+            LocalDateTime createdAt
+    ) {
+    }
+
+    @Select("""
+            <script>
+            SELECT m.id AS memberId, m.joined_at AS joinedAt,
+                   c.id AS id, c.name AS name, c.description AS description,
+                   c.avatar_url AS avatarUrl, c.member_count AS memberCount,
+                   c.owner_id AS ownerId, c.created_at AS createdAt
+            FROM t_community_member m
+            JOIN t_community c ON c.id = m.community_id AND c.status = 1
+            WHERE m.user_id = #{userId} AND m.status = 1
+            <if test="cursorAt != null">
+              AND (m.joined_at, m.id) &lt; (#{cursorAt}, #{cursorId})
+            </if>
+            ORDER BY m.joined_at DESC, m.id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<JoinedCommunityRow> pageJoinedCommunities(@Param("userId") Long userId,
+                                                   @Param("cursorAt") LocalDateTime cursorAt,
+                                                   @Param("cursorId") Long cursorId,
+                                                   @Param("limit") int limit);
+
+    @Select("""
+            <script>
+            SELECT id, community_id, user_id, role, status, joined_at
+            FROM t_community_member
+            WHERE community_id = #{communityId} AND status = 1
+            <if test="cursorAt != null">
+              AND (joined_at, id) &lt; (#{cursorAt}, #{cursorId})
+            </if>
+            ORDER BY joined_at DESC, id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<CommunityMember> pageCommunityMembers(@Param("communityId") Long communityId,
+                                               @Param("cursorAt") LocalDateTime cursorAt,
+                                               @Param("cursorId") Long cursorId,
+                                               @Param("limit") int limit);
 
     /**
      * 复活：把已退出的行重新置为在社。**返回 1 才是"真的复活了"**。

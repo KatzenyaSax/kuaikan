@@ -3,6 +3,8 @@ package top.katzenyasax.kuaikan.ai.tool;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -21,6 +23,7 @@ import top.katzenyasax.kuaikan.ai.web.dto.ActionProposalView;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.api.Result;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -32,7 +35,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 执行 7 个只读工具与 6 个写提议工具（写提议只落 t_ai_action 并推确认卡，永不执行业务写）。
@@ -45,6 +52,9 @@ public class AiToolExecutor {
     private static final int MAX_POST_BODY = 2500;
     private static final int MAX_COMMENT_BODY = 300;
     private static final int MAX_COMMENTS = 50;
+    private static final TypeReference<Map<String, Object>> JSON_MAP_TYPE = new TypeReference<>() {};
+    private static final Pattern HTTP_URL = Pattern.compile("^https?://.+");
+    private static final ExecutorService VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final SearchClient searchClient;
     private final ContentClient contentClient;
@@ -56,6 +66,10 @@ public class AiToolExecutor {
     private final AiNoteService noteService;
     private final AiProperties props;
     private final ObjectMapper objectMapper;
+    private final Cache<String, String> communityNameCache = Caffeine.newBuilder()
+            .maximumSize(5_000)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
 
     public AiToolExecutor(SearchClient searchClient,
                           ContentClient contentClient,
@@ -170,81 +184,106 @@ public class AiToolExecutor {
             sources.add("MY_POST");
         }
 
-        StringBuilder sb = new StringBuilder();
         String uidStr = String.valueOf(ctx.userId());
 
-        if (sources.contains("NOTE")) {
-            try {
-                Result<List<SearchClient.SearchNoteRow>> noteRes = searchClient.searchNotes(
-                        new SearchClient.SearchNotesReq(uidStr, query, 5));
-                List<SearchClient.SearchNoteRow> rawNotes = noteRes != null && noteRes.data() != null
-                        ? noteRes.data() : List.of();
-                List<String> rawIds = rawNotes.stream().map(SearchClient.SearchNoteRow::noteId).toList();
-                Set<String> validIds = noteService.filterValidOwnedNoteIds(ctx.userId(), rawIds);
-                for (SearchClient.SearchNoteRow row : rawNotes) {
-                    if (!validIds.contains(row.noteId())) {
-                        continue;
+        record NoteBranchResult(List<SearchClient.SearchNoteRow> rows, boolean failed) {}
+
+        CompletableFuture<NoteBranchResult> noteFuture = sources.contains("NOTE")
+                ? CompletableFuture.supplyAsync(() -> {
+                    try {
+                        Result<List<SearchClient.SearchNoteRow>> noteRes = searchClient.searchNotes(
+                                new SearchClient.SearchNotesReq(uidStr, query, 5));
+                        List<SearchClient.SearchNoteRow> rawNotes = noteRes != null && noteRes.data() != null
+                                ? noteRes.data() : List.of();
+                        List<String> rawIds = rawNotes.stream().map(SearchClient.SearchNoteRow::noteId).toList();
+                        Set<String> validIds = noteService.filterValidOwnedNoteIds(ctx.userId(), rawIds);
+                        List<SearchClient.SearchNoteRow> valid = new ArrayList<>(rawNotes.size());
+                        for (SearchClient.SearchNoteRow row : rawNotes) {
+                            if (validIds.contains(row.noteId())) {
+                                valid.add(row);
+                            }
+                        }
+                        return new NoteBranchResult(valid, false);
+                    } catch (Exception e) {
+                        log.warn("私密笔记语义检索不可用 userId={} err={}", ctx.userId(), e.toString());
+                        return new NoteBranchResult(List.of(), true);
                     }
+                }, VIRTUAL_EXECUTOR)
+                : null;
+
+        CompletableFuture<List<SearchClient.SearchPostRow>> favFuture = sources.contains("FAVORITE")
+                ? CompletableFuture.supplyAsync(() -> {
+                    try {
+                        Result<PageResult<InteractionClient.FavoriteRow>> favRes =
+                                interactionClient.listFavorites(ctx.userId(), 30);
+                        List<String> favIds = (favRes != null && favRes.data() != null && favRes.data().items() != null)
+                                ? favRes.data().items().stream().map(InteractionClient.FavoriteRow::postId)
+                                        .filter(Objects::nonNull).distinct().toList()
+                                : List.of();
+                        if (favIds.isEmpty()) {
+                            return List.of();
+                        }
+                        Result<PageResult<SearchClient.SearchPostRow>> postRes = searchClient.searchPosts(
+                                new SearchClient.SearchPostsReq(query, null, null, null, null,
+                                        null, null, null, null, 5, true, "HYBRID", favIds));
+                        return (postRes != null && postRes.data() != null && postRes.data().items() != null)
+                                ? postRes.data().items() : List.of();
+                    } catch (Exception e) {
+                        log.warn("我的收藏检索异常 userId={} err={}", ctx.userId(), e.toString());
+                        return List.of();
+                    }
+                }, VIRTUAL_EXECUTOR)
+                : null;
+
+        CompletableFuture<List<SearchClient.SearchPostRow>> myPostFuture = sources.contains("MY_POST")
+                ? CompletableFuture.supplyAsync(() -> {
+                    try {
+                        Result<PageResult<SearchClient.SearchPostRow>> myRes = searchClient.searchPosts(
+                                new SearchClient.SearchPostsReq(query, uidStr, null, null, null,
+                                        null, null, null, null, 5, true, "HYBRID", null));
+                        return (myRes != null && myRes.data() != null && myRes.data().items() != null)
+                                ? myRes.data().items() : List.of();
+                    } catch (Exception e) {
+                        log.warn("我的帖子检索异常 userId={} err={}", ctx.userId(), e.toString());
+                        return List.of();
+                    }
+                }, VIRTUAL_EXECUTOR)
+                : null;
+
+        StringBuilder sb = new StringBuilder();
+        if (noteFuture != null) {
+            NoteBranchResult res = noteFuture.join();
+            if (res.failed()) {
+                sb.append("【提示】个人笔记语义检索服务暂不可用，请如实告知用户。\n\n");
+            } else {
+                for (SearchClient.SearchNoteRow row : res.rows()) {
                     int n = ctx.registerNoteCitation(row.noteId(), row.title());
                     sb.append("[").append(n).append("] [我的笔记] 《").append(safe(row.title())).append("》")
                             .append(" (noteId=").append(row.noteId()).append(")\n")
                             .append(truncate(row.snippet(), MAX_SEARCH_BODY)).append("\n\n");
                 }
-            } catch (Exception e) {
-                log.warn("私密笔记语义检索不可用 userId={} err={}", ctx.userId(), e.toString());
-                sb.append("【提示】个人笔记语义检索服务暂不可用，请如实告知用户。\n\n");
             }
         }
-
-        if (sources.contains("FAVORITE")) {
-            try {
-                Result<PageResult<InteractionClient.FavoriteRow>> favRes =
-                        interactionClient.listFavorites(ctx.userId(), 30);
-                List<String> favIds = (favRes != null && favRes.data() != null && favRes.data().items() != null)
-                        ? favRes.data().items().stream().map(InteractionClient.FavoriteRow::postId)
-                                .filter(Objects::nonNull).distinct().toList()
-                        : List.of();
-                if (!favIds.isEmpty()) {
-                    Result<PageResult<SearchClient.SearchPostRow>> postRes = searchClient.searchPosts(
-                            new SearchClient.SearchPostsReq(query, null, null, null, null,
-                                    null, null, null, null, 5, true, "HYBRID", favIds));
-                    List<SearchClient.SearchPostRow> favPosts =
-                            (postRes != null && postRes.data() != null && postRes.data().items() != null)
-                                    ? postRes.data().items() : List.of();
-                    for (SearchClient.SearchPostRow row : favPosts) {
-                        int n = ctx.registerPostCitation(
-                                row.postId(), "FAVORITE", row.title(), row.communityName(), row.authorNickname());
-                        String body = truncate(row.body() != null ? row.body() : row.excerpt(), MAX_SEARCH_BODY);
-                        sb.append("[").append(n).append("] [我的收藏] 《").append(safe(row.title())).append("》")
-                                .append(" (postId=").append(row.postId())
-                                .append(", 社群=").append(safe(row.communityName())).append(")\n")
-                                .append(body).append("\n\n");
-                    }
-                }
-            } catch (Exception e) {
-                log.warn("我的收藏检索异常 userId={} err={}", ctx.userId(), e.toString());
+        if (favFuture != null) {
+            for (SearchClient.SearchPostRow row : favFuture.join()) {
+                int n = ctx.registerPostCitation(
+                        row.postId(), "FAVORITE", row.title(), row.communityName(), row.authorNickname());
+                String body = truncate(row.body() != null ? row.body() : row.excerpt(), MAX_SEARCH_BODY);
+                sb.append("[").append(n).append("] [我的收藏] 《").append(safe(row.title())).append("》")
+                        .append(" (postId=").append(row.postId())
+                        .append(", 社群=").append(safe(row.communityName())).append(")\n")
+                        .append(body).append("\n\n");
             }
         }
-
-        if (sources.contains("MY_POST")) {
-            try {
-                Result<PageResult<SearchClient.SearchPostRow>> myRes = searchClient.searchPosts(
-                        new SearchClient.SearchPostsReq(query, uidStr, null, null, null,
-                                null, null, null, null, 5, true, "HYBRID", null));
-                List<SearchClient.SearchPostRow> myPosts =
-                        (myRes != null && myRes.data() != null && myRes.data().items() != null)
-                                ? myRes.data().items() : List.of();
-                for (SearchClient.SearchPostRow row : myPosts) {
-                    int n = ctx.registerPostCitation(
-                            row.postId(), "MY_POST", row.title(), row.communityName(), row.authorNickname());
-                    String body = truncate(row.body() != null ? row.body() : row.excerpt(), MAX_SEARCH_BODY);
-                    sb.append("[").append(n).append("] [我的帖子] 《").append(safe(row.title())).append("》")
-                            .append(" (postId=").append(row.postId())
-                            .append(", 社群=").append(safe(row.communityName())).append(")\n")
-                            .append(body).append("\n\n");
-                }
-            } catch (Exception e) {
-                log.warn("我的帖子检索异常 userId={} err={}", ctx.userId(), e.toString());
+        if (myPostFuture != null) {
+            for (SearchClient.SearchPostRow row : myPostFuture.join()) {
+                int n = ctx.registerPostCitation(
+                        row.postId(), "MY_POST", row.title(), row.communityName(), row.authorNickname());
+                String body = truncate(row.body() != null ? row.body() : row.excerpt(), MAX_SEARCH_BODY);
+                sb.append("[").append(n).append("] [我的帖子] 《").append(safe(row.title())).append("》")
+                        .append(" (postId=").append(row.postId())
+                        .append(", 社群=").append(safe(row.communityName())).append(")\n")
+                        .append(body).append("\n\n");
             }
         }
 
@@ -278,8 +317,12 @@ public class AiToolExecutor {
             return "帖子不存在或已被删除。";
         }
 
-        String commName = resolveCommunityName(post.communityId());
-        String authorNick = resolveUserNickname(post.authorId());
+        CompletableFuture<String> commFuture = CompletableFuture.supplyAsync(
+                () -> resolveCommunityName(post.communityId()), VIRTUAL_EXECUTOR);
+        CompletableFuture<String> authorFuture = CompletableFuture.supplyAsync(
+                () -> resolveUserNickname(post.authorId()), VIRTUAL_EXECUTOR);
+        String commName = commFuture.join();
+        String authorNick = authorFuture.join();
         int n = ctx.registerCitation(post.id(), post.title(), commName, authorNick);
 
         return "[" + n + "] 《" + safe(post.title()) + "》"
@@ -419,10 +462,14 @@ public class AiToolExecutor {
         if (posts.isEmpty()) {
             return "你收藏的帖子可能已被删除。";
         }
-        Map<String, String> commNames = batchCommunities(
-                posts.stream().map(ContentClient.PostSummaryRow::communityId).distinct().toList());
-        Map<String, String> authorNicks = batchNicknames(
-                posts.stream().map(ContentClient.PostSummaryRow::authorId).distinct().toList());
+        List<String> commIds = posts.stream().map(ContentClient.PostSummaryRow::communityId).distinct().toList();
+        List<String> authorIds = posts.stream().map(ContentClient.PostSummaryRow::authorId).distinct().toList();
+        CompletableFuture<Map<String, String>> commFuture = CompletableFuture.supplyAsync(
+                () -> batchCommunities(commIds), VIRTUAL_EXECUTOR);
+        CompletableFuture<Map<String, String>> authorFuture = CompletableFuture.supplyAsync(
+                () -> batchNicknames(authorIds), VIRTUAL_EXECUTOR);
+        Map<String, String> commNames = commFuture.join();
+        Map<String, String> authorNicks = authorFuture.join();
 
         StringBuilder sb = new StringBuilder();
         for (ContentClient.PostSummaryRow p : posts) {
@@ -552,7 +599,7 @@ public class AiToolExecutor {
                                            Consumer<ActionProposalView> onAction) throws Exception {
         String avatarUrl = args.has("avatarUrl") && args.get("avatarUrl").isTextual()
                 ? args.get("avatarUrl").asText().trim() : null;
-        if (avatarUrl == null || (!avatarUrl.isEmpty() && !avatarUrl.matches("^https?://.+"))) {
+        if (avatarUrl == null || (!avatarUrl.isEmpty() && !HTTP_URL.matcher(avatarUrl).matches())) {
             return "头像链接必须为空字符串或 http(s) 链接。";
         }
         Map<String, Object> payload = Map.of("avatarUrl", avatarUrl);
@@ -594,7 +641,7 @@ public class AiToolExecutor {
             return null;
         }
         try {
-            return objectMapper.readValue(json, new TypeReference<>() {});
+            return objectMapper.readValue(json, JSON_MAP_TYPE);
         } catch (Exception e) {
             return null;
         }
@@ -603,9 +650,15 @@ public class AiToolExecutor {
     private String resolveCommunityName(String communityIdStr) {
         Long id = parseLong(communityIdStr);
         if (id == null) return "未知社群";
+        String key = String.valueOf(id);
+        String cached = communityNameCache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
+        }
         try {
             Result<CommunityClient.CommunityRefRow> res = communityClient.getById(id);
             if (res != null && res.data() != null && res.data().exists() && res.data().name() != null) {
+                communityNameCache.put(key, res.data().name());
                 return res.data().name();
             }
         } catch (Exception ignored) {
@@ -639,12 +692,28 @@ public class AiToolExecutor {
     private Map<String, String> batchCommunities(List<String> ids) {
         Map<String, String> map = new HashMap<>();
         if (ids == null || ids.isEmpty()) return map;
+        List<String> missing = new ArrayList<>();
+        for (String id : ids) {
+            if (id == null) continue;
+            String cached = communityNameCache.getIfPresent(id);
+            if (cached != null) {
+                map.put(id, cached);
+            } else {
+                missing.add(id);
+            }
+        }
+        if (missing.isEmpty()) {
+            return map;
+        }
         try {
             Result<List<CommunityClient.CommunityNameRow>> res =
-                    communityClient.batch(new CommunityClient.BatchCommunitiesReq(ids));
+                    communityClient.batch(new CommunityClient.BatchCommunitiesReq(missing));
             if (res != null && res.data() != null) {
                 for (CommunityClient.CommunityNameRow c : res.data()) {
-                    map.put(c.id(), c.name());
+                    if (c.id() != null && c.name() != null) {
+                        communityNameCache.put(c.id(), c.name());
+                        map.put(c.id(), c.name());
+                    }
                 }
             }
         } catch (Exception ignored) {

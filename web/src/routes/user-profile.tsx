@@ -10,6 +10,7 @@ import {
 import { useSession } from '@/features/auth/session'
 import { useUserCommunities } from '@/features/community/api'
 import { useAuthorPosts } from '@/features/content/api'
+import type { UserSummary } from '@/features/content/api'
 import { PostFeed } from '@/features/content/post-feed'
 import {
   useFollowersList,
@@ -77,6 +78,11 @@ export function UserProfilePage() {
   const p = profileQuery.data
   const nick = p.nickname ?? '未命名用户'
   const chroma = getUserChroma(nick)
+  const knownAuthor: UserSummary = {
+    userId,
+    nickname: nick,
+    ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
+  }
 
   return (
     <div data-testid="user-profile-page" className="mx-auto max-w-4xl space-y-6">
@@ -173,7 +179,7 @@ export function UserProfilePage() {
         />
       </div>
 
-      {tab === 'posts' && <UserPostsTab userId={userId} />}
+      {tab === 'posts' && <UserPostsTab userId={userId} knownAuthor={knownAuthor} />}
       {tab === 'communities' && <UserCommunitiesTab userId={userId} />}
       {tab === 'following' && <UserFollowTab userId={userId} kind="following" />}
       {tab === 'followers' && <UserFollowTab userId={userId} kind="followers" />}
@@ -181,7 +187,7 @@ export function UserProfilePage() {
   )
 }
 
-function UserPostsTab({ userId }: { userId: string }) {
+function UserPostsTab({ userId, knownAuthor }: { userId: string; knownAuthor: UserSummary }) {
   const posts = useAuthorPosts(userId)
   const items = posts.data?.pages.flatMap((p) => p.items ?? []) ?? []
 
@@ -201,6 +207,7 @@ function UserPostsTab({ userId }: { userId: string }) {
         testId="user-posts"
         emptyTitle="ta 还没有发布过帖子"
         emptyDescription="等 ta 写下第一篇精彩分享吧。"
+        knownAuthors={[knownAuthor]}
       />
       {posts.hasNextPage && (
         <div className="text-center">

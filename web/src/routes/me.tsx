@@ -53,10 +53,11 @@ export function MePage() {
   const updateProfile = useUpdateProfile()
   const changePassword = useChangePassword()
 
-  const sessionsQuery = useSessions(Boolean(user))
+  const isAccountTab = activeTab === 'account'
+  const sessionsQuery = useSessions(Boolean(user) && isAccountTab)
   const revokeSession = useRevokeSession()
 
-  const favoritesQuery = useMyFavorites(Boolean(user))
+  const favoritesQuery = useMyFavorites(Boolean(user) && isAccountTab)
   const unfavorite = useToggleFavorite()
   const { data: communitiesPage } = useCommunityList(null)
 
@@ -65,8 +66,8 @@ export function MePage() {
     [favoritesQuery.data],
   )
   const favPostIds = useMemo(
-    () => favItems.map((f) => f.postId).filter((id): id is string => Boolean(id)),
-    [favItems],
+    () => (isAccountTab ? favItems.map((f) => f.postId).filter((id): id is string => Boolean(id)) : []),
+    [favItems, isAccountTab],
   )
   const batchPostsQuery = useBatchPosts(favPostIds)
   const batchPosts = batchPostsQuery.data

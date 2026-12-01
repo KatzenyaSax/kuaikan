@@ -96,6 +96,26 @@ public interface MessageMapper extends BaseMapper<Message> {
                  @Param("id") Long id,
                  @Param("now") LocalDateTime now);
 
+    @Select("""
+            <script>
+            SELECT * FROM t_message
+            WHERE user_id = #{userId}
+            <if test="type != null">
+              AND type = #{type}
+            </if>
+            <if test="cursorAt != null">
+              AND (created_at, id) &lt; (#{cursorAt}, #{cursorId})
+            </if>
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<Message> pageMessages(@Param("userId") Long userId,
+                               @Param("type") String type,
+                               @Param("cursorAt") LocalDateTime cursorAt,
+                               @Param("cursorId") Long cursorId,
+                               @Param("limit") int limit);
+
     /** 一条 count 的小载体 */
     record TypeCount(String type, long cnt) {
     }

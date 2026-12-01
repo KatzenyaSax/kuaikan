@@ -116,18 +116,17 @@ public class CommunityGovernanceService {
      * 即使数据里还留着 status=1 的行，也不该告诉前端"他在社"。
      */
     public MyCommunityStatus myStatus(Long userId, String name) {
-        Community community = communityService.requireByName(name);
-        boolean admin = community.getOwnerId().equals(userId);
-        // 管理员不可能被封禁（封禁自己是 41008），所以对管理员**不查封禁**：
-        // 省一次查询，更重要的是让这里与内部 membership 的判断结果一致——
-        // 两处对"我是不是被封了"给出不同答案，前端就会把加入按钮禁用而
-        // 后端却允许发帖
-        CommunityBan ban = admin ? null : banMapper.selectActive(community.getId(), userId);
-        boolean banned = ban != null;
-        boolean joined = !banned && (admin || isActiveMember(community.getId(), userId));
+        CommunityMapper.MembershipStateRow state =
+                communityMapper.selectMembershipStateByNameKey(NameKeys.of(name), userId);
+        if (state == null) {
+            throw new BizException(CommunityErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        boolean admin = state.ownerId().equals(userId);
+        boolean banned = !admin && state.banId() != null;
+        boolean joined = !banned && (admin || state.memberStatus() != null);
         return new MyCommunityStatus(joined, admin, banned,
-                banned ? ban.getReason() : null,
-                banned ? ban.getExpiresAt() : null);
+                banned ? state.banReason() : null,
+                banned ? state.banExpiresAt() : null);
     }
 
     // --------------------------------------------------------------- 编辑信息
@@ -226,18 +225,10 @@ public class CommunityGovernanceService {
         int size = Paging.normalizeLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_MEMBERS);
 
-        LambdaQueryWrapper<CommunityMember> q = new LambdaQueryWrapper<CommunityMember>()
-                .eq(CommunityMember::getCommunityId, community.getId())
-                .eq(CommunityMember::getStatus, CommunityMember.STATUS_ACTIVE);
-        if (c != null) {
-            LocalDateTime ts = Paging.fromMillis(c.timestampMillis());
-            q.and(w -> w.lt(CommunityMember::getJoinedAt, ts)
-                    .or(x -> x.eq(CommunityMember::getJoinedAt, ts).lt(CommunityMember::getId, c.id())));
-        }
-        q.orderByDesc(CommunityMember::getJoinedAt).orderByDesc(CommunityMember::getId);
-
-        // 多取一条判 hasMore，省掉一次没人会看的 count
-        List<CommunityMember> rows = memberMapper.selectList(q.last("LIMIT " + (size + 1)));
+        LocalDateTime ts = c == null ? null : Paging.fromMillis(c.timestampMillis());
+        Long cursorId = c == null ? null : c.id();
+        List<CommunityMember> rows = memberMapper.pageCommunityMembers(
+                community.getId(), ts, cursorId, size + 1);
         boolean hasMore = rows.size() > size;
         List<CommunityMember> page = hasMore ? rows.subList(0, size) : rows;
 
@@ -389,21 +380,11 @@ public class CommunityGovernanceService {
         int size = Paging.normalizeLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_HISTORY_PREFIX + normalized);
 
-        LambdaQueryWrapper<CommunityHistory> q = new LambdaQueryWrapper<CommunityHistory>()
-                .eq(CommunityHistory::getCommunityId, community.getId());
         String dbCategory = apiCategoryToDb(normalized);
-        if (dbCategory != null) {
-            q.eq(CommunityHistory::getCategory, dbCategory);
-        }
-        if (c != null) {
-            LocalDateTime ts = Paging.fromMillis(c.timestampMillis());
-            q.and(w -> w.lt(CommunityHistory::getCreatedAt, ts)
-                    .or(x -> x.eq(CommunityHistory::getCreatedAt, ts)
-                            .lt(CommunityHistory::getId, c.id())));
-        }
-        q.orderByDesc(CommunityHistory::getCreatedAt).orderByDesc(CommunityHistory::getId);
-
-        List<CommunityHistory> rows = historyMapper.selectList(q.last("LIMIT " + (size + 1)));
+        LocalDateTime ts = c == null ? null : Paging.fromMillis(c.timestampMillis());
+        Long cursorId = c == null ? null : c.id();
+        List<CommunityHistory> rows = historyMapper.pageHistory(
+                community.getId(), dbCategory, ts, cursorId, size + 1);
         boolean hasMore = rows.size() > size;
         List<CommunityHistory> page = hasMore ? rows.subList(0, size) : rows;
 

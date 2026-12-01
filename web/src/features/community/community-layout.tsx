@@ -1,6 +1,9 @@
+import { useMemo } from 'react'
 import { Link, Outlet, useParams } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, PenLine } from 'lucide-react'
 import { useCommunityDetail } from '@/features/community/api'
+import type { CommunityPage } from '@/features/community/api'
 import { CommunitySwitcher } from '@/features/community/community-switcher'
 import { PostList } from '@/features/content/post-list'
 import { getCommunityChroma } from '@/shared/theme/community-chroma'
@@ -14,9 +17,24 @@ import { cn } from '@/shared/lib/cn'
  * - 移动端：阅读帖子时收敛为单栏沉浸态，顶部提供返回帖子列表入口
  */
 export function CommunityLayout() {
+  const queryClient = useQueryClient()
   const { name, postId } = useParams()
   const communityName = name ?? ''
   const detail = useCommunityDetail(communityName)
+  const seededId = useMemo(() => {
+    const target = communityName.trim().toLowerCase()
+    if (!target) return undefined
+    const sources = [
+      queryClient.getQueryData<CommunityPage>(['community', 'list', null]),
+      queryClient.getQueryData<CommunityPage>(['community', 'mine']),
+    ]
+    for (const page of sources) {
+      const hit = page?.items?.find((c) => c.name?.trim().toLowerCase() === target)
+      if (hit?.id) return hit.id
+    }
+    return undefined
+  }, [communityName, queryClient])
+  const resolvedCommunityId = detail.data?.id ?? seededId
   const chroma = getCommunityChroma(communityName)
   const viewingPost = Boolean(postId)
 
@@ -70,7 +88,7 @@ export function CommunityLayout() {
           </Card>
 
           <div className="max-h-[calc(100vh-14.5rem)] overflow-y-auto pr-0.5">
-            <PostList communityId={detail.data?.id} communityName={communityName} />
+            <PostList communityId={resolvedCommunityId} communityName={communityName} />
           </div>
         </div>
       </aside>

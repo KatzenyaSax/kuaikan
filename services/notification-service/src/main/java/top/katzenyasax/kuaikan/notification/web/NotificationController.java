@@ -1,6 +1,5 @@
 package top.katzenyasax.kuaikan.notification.web;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
@@ -75,23 +74,12 @@ public class NotificationController {
         int size = normalizeLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_MESSAGES);
 
-        LambdaQueryWrapper<Message> q = new LambdaQueryWrapper<Message>()
-                .eq(Message::getUserId, userId);
-        if (type != null && !type.isBlank()) {
-            q.eq(Message::getType, normalizeType(type));
-        }
-        if (c != null) {
-            // 与列表排序一致：created_at DESC, id DESC。
-            // 用 and(...) 包一层，否则 or 会把上面的 user_id 条件一起 or 掉。
-            LocalDateTime ts = LocalDateTime.ofInstant(Instant.ofEpochMilli(c.timestampMillis()),
-                    ZoneId.systemDefault());
-            q.and(w -> w.lt(Message::getCreatedAt, ts)
-                    .or(o -> o.eq(Message::getCreatedAt, ts).lt(Message::getId, c.id())));
-        }
-        // 多取一条用来判断还有没有下一页，避免 count(*)
-        q.orderByDesc(Message::getCreatedAt).orderByDesc(Message::getId).last("LIMIT " + (size + 1));
+        String normalizedType = (type != null && !type.isBlank()) ? normalizeType(type) : null;
+        LocalDateTime ts = c == null ? null : LocalDateTime.ofInstant(
+                Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
+        Long cursorId = c == null ? null : c.id();
 
-        List<Message> rows = messageMapper.selectList(q);
+        List<Message> rows = messageMapper.pageMessages(userId, normalizedType, ts, cursorId, size + 1);
         boolean hasMore = rows.size() > size;
         List<MessageView> items = new ArrayList<>(Math.min(rows.size(), size));
         for (int i = 0; i < Math.min(rows.size(), size); i++) {

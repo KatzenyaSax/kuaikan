@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { AnimatePresence, motion } from 'framer-motion'
 import {
   AtSign,
   Bell,
@@ -9,7 +8,6 @@ import {
   MessageCircle,
   Sparkles,
   UserPlus,
-  X,
 } from 'lucide-react'
 import {
   MESSAGE_TABS,
@@ -20,7 +18,7 @@ import {
   useUnread,
 } from '@/features/notification/api'
 import { useAiStore } from '@/features/ai/ai-store'
-import type { LiveSseEvent, MessageType, MessageView } from '@/features/notification/api'
+import type { MessageType, MessageView } from '@/features/notification/api'
 import { MESSAGE_SEMANTICS } from '@/shared/theme/community-chroma'
 import { Avatar } from '@/shared/ui/avatar'
 import { Button } from '@/shared/ui/button'
@@ -29,6 +27,7 @@ import { Sheet } from '@/shared/ui/sheet'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { relativeTime } from '@/shared/lib/time'
 import { cn } from '@/shared/lib/cn'
+export { LiveMessageToast } from '@/features/notification/live-toast'
 
 function messageHref(m: MessageView): string | null {
   if (m.type === 'FOLLOW') {
@@ -96,7 +95,7 @@ export function MessageDrawer({
   const [tab, setTab] = useState<MessageType>(initialTab ?? 'LIKE')
   const { data: unread } = useUnread()
   const { data, isPending, isError, fetchNextPage, hasNextPage, isFetchingNextPage } =
-    useMessages(tab)
+    useMessages(tab, open)
   const markRead = useMarkRead()
   const readAll = useReadAll()
 
@@ -169,10 +168,8 @@ export function MessageDrawer({
               )}
             >
               {active && (
-                <motion.span
-                  layoutId="msg-drawer-tab"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 z-0 rounded-xl shadow-md"
+                <span
+                  className="animate-kk-fade-in absolute inset-0 z-0 rounded-xl shadow-md"
                   style={{ background: sem.gradient }}
                 />
               )}
@@ -319,76 +316,5 @@ export function MessageDrawer({
         </div>
       )}
     </Sheet>
-  )
-}
-
-/**
- * 右上角实时 SSE 悬浮流光 Toast：收到新赞/评/@/关注时立即流光弹出，点击直达消息抽屉。
- */
-export function LiveMessageToast({
-  event,
-  onDismiss,
-  onOpenDrawer,
-}: {
-  event: LiveSseEvent | null
-  onDismiss: () => void
-  onOpenDrawer: (tab?: MessageType) => void
-}) {
-  const sem = getSemantic(event?.type)
-
-  return (
-    <AnimatePresence>
-      {event && (
-        <motion.div
-          key={event.receivedAt}
-          initial={{ opacity: 0, x: 40, scale: 0.94 }}
-          animate={{ opacity: 1, x: 0, scale: 1 }}
-          exit={{ opacity: 0, x: 32, scale: 0.94 }}
-          transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-          className="glass-panel-strong fixed top-20 right-5 z-50 w-80 overflow-hidden rounded-2xl p-3.5 shadow-2xl"
-          style={{ borderColor: sem.border }}
-        >
-          <div className="flex items-start gap-3">
-            <span
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-md"
-              style={{ background: sem.gradient }}
-            >
-              <MessageTypeIcon type={event.type} className="h-4 w-4" />
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenDrawer(event.type)
-                onDismiss()
-              }}
-              className="min-w-0 flex-1 cursor-pointer text-left"
-            >
-              <p className="text-xs font-bold text-foreground">
-                收到新的「{sem.label}」动态
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                点击立即打开消息中心查看详情
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={onDismiss}
-              aria-label="关闭通知"
-              className="cursor-pointer rounded-lg p-1 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          {/* 底部倒计时流光条 */}
-          <motion.div
-            initial={{ scaleX: 1 }}
-            animate={{ scaleX: 0 }}
-            transition={{ duration: 5, ease: 'linear' }}
-            className="mt-3 h-0.5 origin-left rounded-full"
-            style={{ background: sem.gradient }}
-          />
-        </motion.div>
-      )}
-    </AnimatePresence>
   )
 }

@@ -1,7 +1,10 @@
+import { memo } from 'react'
 import { Link } from 'react-router'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ExternalLink } from 'lucide-react'
+
+const REMARK_PLUGINS = [remarkGfm]
 
 export type CitationItem = {
   n: number
@@ -51,7 +54,7 @@ export function sanitizeCitationsText(text: string, citations: readonly Citation
   })
 }
 
-export function CitationAnswer({
+export const CitationAnswer = memo(function CitationAnswer({
   content,
   citations,
   streaming,
@@ -65,7 +68,7 @@ export function CitationAnswer({
   return (
     <div className="space-y-2.5">
       <div className="prose-aurora text-sm leading-relaxed break-words">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{rendered}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>{rendered}</ReactMarkdown>
       </div>
 
       {citations.length > 0 && (
@@ -127,4 +130,4 @@ export function CitationAnswer({
       )}
     </div>
   )
-}
+})

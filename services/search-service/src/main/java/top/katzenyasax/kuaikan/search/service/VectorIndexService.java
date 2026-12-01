@@ -33,19 +33,22 @@ public class VectorIndexService {
     private final MarkdownChunker chunker;
     private final EmbeddingClient embeddingClient;
     private final AiNoteClient aiNoteClient;
+    private final SearchService searchService;
 
     public VectorIndexService(ElasticsearchGateway es,
                               DirectoryService directory,
                               PostIndexService postIndexService,
                               MarkdownChunker chunker,
                               EmbeddingClient embeddingClient,
-                              AiNoteClient aiNoteClient) {
+                              AiNoteClient aiNoteClient,
+                              SearchService searchService) {
         this.es = es;
         this.directory = directory;
         this.postIndexService = postIndexService;
         this.chunker = chunker;
         this.embeddingClient = embeddingClient;
         this.aiNoteClient = aiNoteClient;
+        this.searchService = searchService;
     }
 
     /** 帖子发布 → 切片 + 向量化 → 写入 {@code post_chunk_write} */
@@ -80,12 +83,14 @@ public class VectorIndexService {
 
         es.deletePostChunks(event.postId());
         es.bulkIndexPostChunks(IndexNames.POST_CHUNK_WRITE, docs);
+        searchService.evictRelatedCache();
         log.debug("帖子向量切片已写入 postId={} chunks={}", event.postId(), docs.size());
     }
 
     /** 删帖 → 清理 {@code post_chunk_write} 全部切片 */
     public void deletePostChunks(String postId) {
         es.deletePostChunks(postId);
+        searchService.evictRelatedCache();
     }
 
     /** 笔记变更 → 回查 {@code ai-service} 最新状态，启用则全量重切写入，不存在或停用则删光 */

@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { motion } from 'framer-motion'
 import {
   ArrowLeft,
   Crown,
@@ -17,7 +16,8 @@ import {
   useCommunityHistory,
 } from '@/features/community/api'
 import type { HistoryCategory } from '@/features/community/api'
-import { pickAuthor, useUserSummaries } from '@/features/content/api'
+import { useUserSummaries } from '@/features/content/api'
+import type { UserSummary } from '@/features/content/api'
 import { getCommunityChroma } from '@/shared/theme/community-chroma'
 import { Avatar } from '@/shared/ui/avatar'
 import { LuminousIcon } from '@/shared/ui/brand-mark'
@@ -87,6 +87,13 @@ export function CommunityHistoryPage() {
   }, [terms, events])
 
   const { data: users } = useUserSummaries(allUserIds)
+  const userById = useMemo(() => {
+    const map = new Map<string, UserSummary>()
+    for (const u of users ?? []) {
+      if (u.userId) map.set(u.userId, u)
+    }
+    return map
+  }, [users])
 
   return (
     <div data-testid="community-history-page" className="mx-auto max-w-4xl space-y-7">
@@ -141,15 +148,12 @@ export function CommunityHistoryPage() {
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {terms.map((t, idx) => {
-              const u = pickAuthor(users, t.userId)
+              const u = t.userId ? userById.get(t.userId) : undefined
               const nick = u?.nickname ?? (t.userId ? `用户 #${t.userId.slice(-4)}` : '已注销用户')
               return (
-                <motion.div
+                <div
                   key={`${String(t.term)}-${t.userId ?? String(idx)}`}
                   data-testid="admin-term-item"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.25, delay: idx * 0.05 }}
                 >
                   <Card
                     padding="sm"
@@ -196,7 +200,7 @@ export function CommunityHistoryPage() {
                       </div>
                     </div>
                   </Card>
-                </motion.div>
+                </div>
               )
             })}
           </div>
@@ -261,16 +265,13 @@ export function CommunityHistoryPage() {
                   icon: UserCheck,
                 }
                 const Icon = meta.icon
-                const operator = pickAuthor(users, ev.operatorId)
-                const target = pickAuthor(users, ev.targetUserId)
+                const operator = ev.operatorId ? userById.get(ev.operatorId) : undefined
+                const target = ev.targetUserId ? userById.get(ev.targetUserId) : undefined
 
                 return (
-                  <motion.div
+                  <div
                     key={ev.id ?? String(idx)}
                     data-testid="history-item"
-                    initial={{ opacity: 0, x: -10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.28, delay: Math.min(idx * 0.04, 0.3) }}
                     className="relative"
                   >
                     {/* 发光光束节点 */}
@@ -329,7 +330,7 @@ export function CommunityHistoryPage() {
                         )}
                       </div>
                     </Card>
-                  </motion.div>
+                  </div>
                 )
               })}
             </div>

@@ -3,7 +3,6 @@ package top.katzenyasax.kuaikan.gateway.filter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
-import com.nimbusds.jose.crypto.RSASSAVerifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
@@ -121,16 +120,16 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     private Mono<Optional<JWTClaimsSet>> authenticate(
             ServerWebExchange exchange, SignedJWT jwt, String path) {
         String kid = jwt.getHeader().getKeyID();
-        return jwksProvider.keyFor(kid)
+        return jwksProvider.verifierFor(kid)
                 .map(Optional::of)
                 .defaultIfEmpty(Optional.empty())
-                .flatMap(maybeKey -> {
-                    if (maybeKey.isEmpty()) {
+                .flatMap(maybeVerifier -> {
+                    if (maybeVerifier.isEmpty()) {
                         log.warn("未知 kid={}，可能是密钥不匹配", kid);
                         return reject(exchange);
                     }
                     try {
-                        if (!jwt.verify(new RSASSAVerifier(maybeKey.get()))) {
+                        if (!jwt.verify(maybeVerifier.get())) {
                             return reject(exchange);
                         }
                         JWTClaimsSet claims = jwt.getJWTClaimsSet();

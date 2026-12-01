@@ -34,5 +34,43 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    target: 'es2022',
+    cssCodeSplit: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+            return 'vendor-react'
+          }
+          if (id.includes('/react-router')) {
+            return 'vendor-router'
+          }
+          if (id.includes('/@tanstack/react-query')) {
+            return 'vendor-query'
+          }
+          if (id.includes('/lucide-react/')) {
+            return 'vendor-icons'
+          }
+          if (
+            id.includes('/react-markdown/') ||
+            id.includes('/remark-') ||
+            id.includes('/rehype-') ||
+            id.includes('/unified/') ||
+            id.includes('/mdast-') ||
+            id.includes('/micromark') ||
+            id.includes('/hast-') ||
+            id.includes('/unist-') ||
+            id.includes('/vfile') ||
+            id.includes('/property-information/') ||
+            id.includes('/comma-separated-tokens/') ||
+            id.includes('/space-separated-tokens/')
+          ) {
+            return 'vendor-markdown'
+          }
+          return undefined
+        },
+      },
+    },
   },
 })

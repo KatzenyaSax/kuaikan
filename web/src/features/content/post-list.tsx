@@ -1,6 +1,9 @@
+import { useMemo } from 'react'
 import { Link, useParams } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { Clock, MessageSquareText } from 'lucide-react'
-import { pickAuthor, usePostList, useUserSummaries } from '@/features/content/api'
+import { prefetchPostDetail, usePostList, useUserSummaries } from '@/features/content/api'
+import type { UserSummary } from '@/features/content/api'
 import { Avatar } from '@/shared/ui/avatar'
 import { Button } from '@/shared/ui/button'
 import { Empty } from '@/shared/ui/empty'
@@ -15,12 +18,24 @@ export function PostList({
   communityId: string | undefined
   communityName: string
 }) {
+  const queryClient = useQueryClient()
   const { postId: activePostId } = useParams()
   const { data, isPending, isError, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
     usePostList(communityId)
 
-  const items = data?.pages.flatMap((p) => p.items ?? []) ?? []
-  const { data: authors, isPending: authorsPending } = useUserSummaries(items.map((p) => p.authorId))
+  const items = useMemo(
+    () => data?.pages.flatMap((p) => p.items ?? []) ?? [],
+    [data],
+  )
+  const authorIds = useMemo(() => items.map((p) => p.authorId), [items])
+  const { data: authors, isPending: authorsPending } = useUserSummaries(authorIds)
+  const authorById = useMemo(() => {
+    const map = new Map<string, UserSummary>()
+    for (const u of authors ?? []) {
+      if (u.userId) map.set(u.userId, u)
+    }
+    return map
+  }, [authors])
 
   if (isPending) {
     return (
@@ -61,7 +76,7 @@ export function PostList({
   return (
     <div data-testid="post-list" className="space-y-2">
       {items.map((post) => {
-        const author = pickAuthor(authors, post.authorId)
+        const author = post.authorId ? authorById.get(post.authorId) : undefined
         const nick = author?.nickname ?? (authorsPending ? '…' : '已注销用户')
         const isActive = Boolean(activePostId && activePostId === post.id)
         const href = `/c/${encodeURIComponent(communityName)}/p/${encodeURIComponent(post.id ?? '')}`
@@ -71,6 +86,7 @@ export function PostList({
             key={post.id}
             to={href}
             data-testid="post-list-item"
+            onMouseEnter={() => prefetchPostDetail(queryClient, post.id)}
             className={cn(
               'group relative block overflow-hidden rounded-2xl border p-3.5 transition-all duration-200',
               isActive

@@ -1,12 +1,6 @@
+import { useRef } from 'react'
 import type { HTMLAttributes, PointerEvent } from 'react'
 import { cn } from '@/shared/lib/cn'
-
-function handleSpotlightMove(e: PointerEvent<HTMLDivElement>) {
-  const el = e.currentTarget
-  const rect = el.getBoundingClientRect()
-  el.style.setProperty('--mx', `${String(e.clientX - rect.left)}px`)
-  el.style.setProperty('--my', `${String(e.clientY - rect.top)}px`)
-}
 
 export type CardProps = HTMLAttributes<HTMLDivElement> & {
   /** 是否开启鼠标追踪流光边框（默认开启） */
@@ -22,10 +16,12 @@ export function Card({
   spotlight = true,
   strong = false,
   padding = 'md',
+  onPointerEnter,
   onPointerMove,
   children,
   ...rest
 }: CardProps) {
+  const rectRef = useRef<DOMRect | null>(null)
   const padClass =
     padding === 'none'
       ? ''
@@ -37,8 +33,20 @@ export function Card({
 
   return (
     <div
-      onPointerMove={(e) => {
-        if (spotlight) handleSpotlightMove(e)
+      onPointerEnter={(e: PointerEvent<HTMLDivElement>) => {
+        if (spotlight) {
+          rectRef.current = e.currentTarget.getBoundingClientRect()
+        }
+        onPointerEnter?.(e)
+      }}
+      onPointerMove={(e: PointerEvent<HTMLDivElement>) => {
+        if (spotlight) {
+          const el = e.currentTarget
+          const rect = rectRef.current ?? el.getBoundingClientRect()
+          rectRef.current = rect
+          el.style.setProperty('--mx', `${String(e.clientX - rect.left)}px`)
+          el.style.setProperty('--my', `${String(e.clientY - rect.top)}px`)
+        }
         onPointerMove?.(e)
       }}
       className={cn(

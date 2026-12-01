@@ -31,4 +31,16 @@ public interface UserMapper extends BaseMapper<User> {
             </script>
             """)
     List<User> selectByNicknames(@Param("nicknames") Collection<String> nicknames);
+
+    /**
+     * 窄投影批量查用户公开摘要，不拉 password_hash / email 等无关列。
+     */
+    @Select("""
+            <script>
+            SELECT id, nickname, avatar_url, deleted_at FROM t_user
+            WHERE deleted_at IS NULL AND id IN
+              <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<User> selectSummariesByIds(@Param("ids") Collection<Long> ids);
 }

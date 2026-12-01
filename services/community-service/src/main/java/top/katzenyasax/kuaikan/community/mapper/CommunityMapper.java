@@ -7,8 +7,81 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 import top.katzenyasax.kuaikan.community.domain.Community;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 @Mapper
 public interface CommunityMapper extends BaseMapper<Community> {
+
+    record MembershipStateRow(
+            Long communityId,
+            Long ownerId,
+            Integer communityStatus,
+            Long banId,
+            String banReason,
+            LocalDateTime banExpiresAt,
+            Integer memberRole,
+            Integer memberStatus
+    ) {
+    }
+
+    @Select("""
+            <script>
+            SELECT id, name, description, avatar_url, member_count, owner_id, created_at
+            FROM t_community
+            WHERE status = 1
+            <if test="cursorAt != null">
+              AND (created_at, id) &lt; (#{cursorAt}, #{cursorId})
+            </if>
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<Community> pageCommunities(@Param("cursorAt") LocalDateTime cursorAt,
+                                    @Param("cursorId") Long cursorId,
+                                    @Param("limit") int limit);
+
+    @Select("""
+            SELECT c.id AS communityId,
+                   c.owner_id AS ownerId,
+                   c.status AS communityStatus,
+                   b.id AS banId,
+                   b.reason AS banReason,
+                   b.expires_at AS banExpiresAt,
+                   m.role AS memberRole,
+                   m.status AS memberStatus
+            FROM t_community c
+            LEFT JOIN t_community_ban b
+              ON b.community_id = c.id AND b.user_id = #{userId}
+             AND b.status = 1 AND (b.expires_at IS NULL OR b.expires_at > NOW(3))
+            LEFT JOIN t_community_member m
+              ON m.community_id = c.id AND m.user_id = #{userId} AND m.status = 1
+            WHERE c.id = #{communityId}
+            LIMIT 1
+            """)
+    MembershipStateRow selectMembershipStateById(@Param("communityId") Long communityId,
+                                                 @Param("userId") Long userId);
+
+    @Select("""
+            SELECT c.id AS communityId,
+                   c.owner_id AS ownerId,
+                   c.status AS communityStatus,
+                   b.id AS banId,
+                   b.reason AS banReason,
+                   b.expires_at AS banExpiresAt,
+                   m.role AS memberRole,
+                   m.status AS memberStatus
+            FROM t_community c
+            LEFT JOIN t_community_ban b
+              ON b.community_id = c.id AND b.user_id = #{userId}
+             AND b.status = 1 AND (b.expires_at IS NULL OR b.expires_at > NOW(3))
+            LEFT JOIN t_community_member m
+              ON m.community_id = c.id AND m.user_id = #{userId} AND m.status = 1
+            WHERE c.name_key = #{nameKey} AND c.status = 1
+            LIMIT 1
+            """)
+    MembershipStateRow selectMembershipStateByNameKey(@Param("nameKey") String nameKey,
+                                                      @Param("userId") Long userId);
 
     /**
      * 按名称取社群并**加行锁**，用于所有会改动成员关系的写路径。

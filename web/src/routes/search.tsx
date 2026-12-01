@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { motion } from 'framer-motion'
 import { ArrowUpRight, Clock, Filter, RefreshCw, Search, Sparkles } from 'lucide-react'
 import { useCommunityList } from '@/features/community/api'
 import { useSearchPosts } from '@/features/search/api'
@@ -178,7 +177,7 @@ export function SearchPage() {
           </div>
 
           <div data-testid="search-result-list" className="space-y-3">
-            {items.map((item, idx) => {
+            {items.map((item) => {
               const commName = item.communityName ?? ''
               const chroma = getCommunityChroma(commName)
               const href =
@@ -187,13 +186,7 @@ export function SearchPage() {
                   : '#'
 
               return (
-                <motion.div
-                  key={item.postId}
-                  data-testid="search-result-item"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.25, delay: Math.min(idx * 0.03, 0.25) }}
-                >
+                <div key={item.postId} data-testid="search-result-item">
                   <Link to={href} className="block">
                     <Card padding="md" className="group transition-transform hover:-translate-y-0.5">
                       <div className="flex items-start justify-between gap-4">
@@ -233,7 +226,7 @@ export function SearchPage() {
                       </div>
                     </Card>
                   </Link>
-                </motion.div>
+                </div>
               )
             })}
           </div>

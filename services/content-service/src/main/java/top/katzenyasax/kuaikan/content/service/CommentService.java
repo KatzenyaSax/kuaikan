@@ -97,7 +97,7 @@ public class CommentService {
      * 相比之下把远程调用塞进事务是更确定的伤害。
      */
     public CommentView create(Long userId, Long postId, CreateCommentRequest req) {
-        Post post = postMapper.selectById(postId);
+        Post post = postMapper.selectMetaById(postId);
         if (post == null || post.getStatus() != Post.STATUS_NORMAL) {
             throw new BizException(ContentErrorCode.POST_NOT_FOUND);
         }
@@ -146,18 +146,13 @@ public class CommentService {
         }
 
         commentMapper.insert(comment);
-        postMapper.incrementCommentCount(postId);
-        // 评论也是一次互动。同事务更新：热度的衰减基准不能落后于事实。
-        postMapper.touchLastInteraction(postId,
+        postMapper.incrementCommentCountAndTouch(postId,
                 LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
         if (rootId != null) {
             commentMapper.incrementReplyCount(rootId);
         }
 
-        // 与上面的写入在**同一个本地事务**里。事务提交 = 事件一定被记住，
-        // 投递由 OutboxRelay 轮询负责，失败可重试。
-        // 若这里抛异常，整个事务回滚 —— 宁可不发消息，也不留下"评论在但事件丢"的状态。
-        enqueueCommentCreated(post, comment);
+        enqueueCommentCreated(post, comment, mentions);
 
         log.info("评论已发布 id={} postId={} rootId={} authorId={}",
                 comment.getId(), postId, rootId, userId);
@@ -261,9 +256,7 @@ public class CommentService {
             throw new BizException(ContentErrorCode.COMMENT_NOT_FOUND);
         }
         if (!comment.getAuthorId().equals(userId)) {
-            // 评论本身没有 community_id，要经由它所属的帖子拿到（P7 方案 §4.3）。
-            // 帖行即使已被软删也还在（删帖是 update status），所以照样查得到。
-            Post post = postMapper.selectById(comment.getPostId());
+            Post post = postMapper.selectMetaById(comment.getPostId());
             if (post == null) {
                 // 拿不到 communityId 就无法证明管理员身份；不允许删
                 throw new BizException(CommonErrorCode.FORBIDDEN,
@@ -356,7 +349,7 @@ public class CommentService {
     }
 
     private Post requirePost(Long postId) {
-        Post post = postMapper.selectById(postId);
+        Post post = postMapper.selectMetaById(postId);
         if (post == null || post.getStatus() != Post.STATUS_NORMAL) {
             throw new BizException(ContentErrorCode.POST_NOT_FOUND);
         }
@@ -395,10 +388,10 @@ public class CommentService {
      * 是产品规则，属于 notification 的判断；content 只负责如实描述"发生了什么"。
      * 唯一例外是 {@code postAuthorId} 与 {@code replyToUserId}——它们本来就是评论的属性。
      */
-    private void enqueueCommentCreated(Post post, Comment comment) {
-        // 直接用写入时解析好的结果，不在这里重新解析——同一份事实只算一次
-        List<String> mentionUserIds = mentionResolver.fromJson(comment.getMentions())
-                .stream().map(MentionView::userId).toList();
+    private void enqueueCommentCreated(Post post, Comment comment, List<MentionView> mentions) {
+        List<String> mentionUserIds = mentions == null || mentions.isEmpty()
+                ? List.of()
+                : mentions.stream().map(MentionView::userId).toList();
 
         CommentCreated event = new CommentCreated(
                 UUID.randomUUID().toString(),

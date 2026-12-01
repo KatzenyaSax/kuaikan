@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * 个人 Markdown 私密笔记服务（P9.3）：MySQL 持有真相，变更经 outbox 发 {@code kuaikan_note_changed}。
@@ -40,6 +41,7 @@ public class AiNoteService {
     public static final int MAX_CONTENT_LENGTH = 20000;
     private static final String SORT_NOTE = "ai_note";
     private static final String SORT_INTERNAL_BATCH = "ai_note_batch";
+    private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
 
     private final AiNoteMapper mapper;
     private final OutboxMapper outboxMapper;
@@ -54,39 +56,31 @@ public class AiNoteService {
     public PageResult<NoteSummaryView> listNotes(Long ownerId, String cursor, Integer limit) {
         int size = limit == null ? 20 : Math.max(1, Math.min(limit, 50));
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_NOTE);
+        LocalDateTime cursorTs = c == null ? null
+                : LocalDateTime.ofInstant(Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
+        Long cursorId = c == null ? null : c.id();
 
-        LambdaQueryWrapper<AiNote> q = new LambdaQueryWrapper<AiNote>()
-                .eq(AiNote::getOwnerId, ownerId);
-        if (c != null) {
-            LocalDateTime ts = LocalDateTime.ofInstant(
-                    Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
-            q.and(w -> w.lt(AiNote::getUpdatedAt, ts)
-                    .or(o -> o.eq(AiNote::getUpdatedAt, ts).lt(AiNote::getId, c.id())));
-        }
-        q.orderByDesc(AiNote::getUpdatedAt)
-                .orderByDesc(AiNote::getId)
-                .last("LIMIT " + (size + 1));
-
-        List<AiNote> rows = mapper.selectList(q);
+        List<AiNoteMapper.NoteSummaryRow> rows =
+                mapper.pageNoteSummaries(ownerId, cursorTs, cursorId, size + 1);
         boolean hasMore = rows.size() > size;
         List<NoteSummaryView> items = new ArrayList<>(Math.min(rows.size(), size));
         for (int i = 0; i < rows.size() && i < size; i++) {
-            AiNote n = rows.get(i);
-            String body = n.getContent() == null ? "" : n.getContent();
+            AiNoteMapper.NoteSummaryRow n = rows.get(i);
+            String preview = n.contentPreview() == null ? "" : n.contentPreview();
             items.add(new NoteSummaryView(
-                    String.valueOf(n.getId()),
-                    n.getTitle(),
-                    excerpt(body),
-                    body.codePointCount(0, body.length()),
-                    n.getEnabled() != null && n.getEnabled() == 1,
-                    n.getCreatedAt(),
-                    n.getUpdatedAt()));
+                    String.valueOf(n.id()),
+                    n.title(),
+                    excerpt(preview),
+                    n.charLen() == null ? 0 : n.charLen(),
+                    n.enabled() != null && n.enabled() == 1,
+                    n.createdAt(),
+                    n.updatedAt()));
         }
         String next = null;
         if (hasMore && !items.isEmpty()) {
-            AiNote last = rows.get(size - 1);
-            long millis = toMillis(last.getUpdatedAt());
-            next = CursorCodec.encode(SORT_NOTE, millis, last.getId());
+            AiNoteMapper.NoteSummaryRow last = rows.get(size - 1);
+            long millis = toMillis(last.updatedAt());
+            next = CursorCodec.encode(SORT_NOTE, millis, last.id());
         }
         return PageResult.of(items, next);
     }
@@ -276,7 +270,7 @@ public class AiNoteService {
     }
 
     private static String excerpt(String content) {
-        String flat = content.strip().replaceAll("\\s+", " ");
+        String flat = MULTI_SPACE.matcher(content.strip()).replaceAll(" ");
         if (flat.codePointCount(0, flat.length()) <= 140) {
             return flat;
         }

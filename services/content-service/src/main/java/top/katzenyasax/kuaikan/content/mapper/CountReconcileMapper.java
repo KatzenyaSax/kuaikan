@@ -14,6 +14,18 @@ import java.util.List;
 @Mapper
 public interface CountReconcileMapper {
 
+    record PostCountRow(Long id, long likeCount, long favoriteCount) {
+    }
+
+    record CommentCountRow(Long id, long likeCount) {
+    }
+
+    @Select("SELECT id, like_count AS likeCount, favorite_count AS favoriteCount FROM t_post WHERE id > #{cursor} ORDER BY id ASC LIMIT #{limit}")
+    List<PostCountRow> pagePostCounts(@Param("cursor") long cursor, @Param("limit") int limit);
+
+    @Select("SELECT id, like_count AS likeCount FROM t_comment WHERE id > #{cursor} ORDER BY id ASC LIMIT #{limit}")
+    List<CommentCountRow> pageCommentCounts(@Param("cursor") long cursor, @Param("limit") int limit);
+
     /** 按 id 游标分页取帖子 id。不用 OFFSET：大表上 OFFSET 会越来越慢 */
     @Select("SELECT id FROM t_post WHERE id > #{cursor} ORDER BY id ASC LIMIT #{limit}")
     List<Long> pagePostIds(@Param("cursor") long cursor, @Param("limit") int limit);

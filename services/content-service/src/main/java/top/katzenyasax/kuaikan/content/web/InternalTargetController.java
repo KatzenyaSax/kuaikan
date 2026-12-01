@@ -55,7 +55,7 @@ public class InternalTargetController {
     public Result<TargetView> target(@RequestParam("type") String type, @RequestParam("id") Long id) {
         return Result.ok(switch (type) {
             case "post" -> {
-                Post post = postMapper.selectById(id);
+                Post post = postMapper.selectTargetMetaById(id);
                 // 已删除的帖子对外一律"不存在"（与详情接口的语义保持一致）
                 yield (post == null || post.getStatus() != Post.STATUS_NORMAL)
                         ? TargetView.missing()
@@ -69,7 +69,7 @@ public class InternalTargetController {
                 }
                 // 评论被赞时，消息里要显示"赞了你在《某帖》下的评论"——
                 // 所以标题取所属帖子，摘录取评论本身
-                Post parent = postMapper.selectById(comment.getPostId());
+                Post parent = postMapper.selectMetaById(comment.getPostId());
                 yield TargetView.of(comment.getAuthorId(),
                         parent == null ? null : parent.getTitle(),
                         excerpt(comment.getBody()),

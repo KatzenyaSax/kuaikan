@@ -1,7 +1,9 @@
-import { Suspense, lazy, useRef, useState } from 'react'
+import { Suspense, lazy, useDeferredValue, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+
+const REMARK_PLUGINS = [remarkGfm]
 import {
   ArrowLeft,
   Bold,
@@ -56,6 +58,7 @@ export function NewPostPage() {
 
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
+  const deferredBody = useDeferredValue(body)
   const [mode, setMode] = useState<StudioMode>('split')
   const [error, setError] = useState<string | null>(null)
   const bodyRef = useRef<HTMLTextAreaElement | null>(null)
@@ -269,9 +272,9 @@ export function NewPostPage() {
                     {title}
                   </h2>
                 )}
-                {body.trim() ? (
+                {deferredBody.trim() ? (
                   <div className="prose-aurora">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>{deferredBody}</ReactMarkdown>
                   </div>
                 ) : (
                   <p className="py-16 text-center text-sm text-muted-foreground">

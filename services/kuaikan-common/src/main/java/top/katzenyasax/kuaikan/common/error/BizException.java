@@ -20,4 +20,9 @@ public class BizException extends RuntimeException {
     public int code() {
         return code;
     }
+
+    @Override
+    public synchronized Throwable fillInStackTrace() {
+        return this;
+    }
 }

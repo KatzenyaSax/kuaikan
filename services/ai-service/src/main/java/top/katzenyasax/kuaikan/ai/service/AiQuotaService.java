@@ -40,6 +40,38 @@ public class AiQuotaService {
             "return redis.call('DEL', KEYS[1]) else return 0 end",
             Long.class);
 
+    private static final DefaultRedisScript<Long> ACQUIRE_LOCK_BUDGET_QUOTA_SCRIPT = new DefaultRedisScript<>(
+            "if not redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]), 'NX') then " +
+            "return -1 end " +
+            "local budget = tonumber(redis.call('GET', KEYS[2]) or '0') " +
+            "if budget >= tonumber(ARGV[3]) then " +
+            "redis.call('DEL', KEYS[1]) return -2 end " +
+            "local used = tonumber(redis.call('GET', KEYS[3]) or '0') " +
+            "local limit = tonumber(ARGV[4]) " +
+            "if used >= limit then " +
+            "redis.call('DEL', KEYS[1]) return -3 end " +
+            "local next = redis.call('INCR', KEYS[3]) " +
+            "if next == 1 then redis.call('EXPIRE', KEYS[3], tonumber(ARGV[5])) end " +
+            "return limit - next",
+            Long.class);
+
+    private static final DefaultRedisScript<Long> CHECK_BUDGET_AND_CONSUME_QUOTA_SCRIPT = new DefaultRedisScript<>(
+            "local budget = tonumber(redis.call('GET', KEYS[1]) or '0') " +
+            "if budget >= tonumber(ARGV[1]) then return -2 end " +
+            "local used = tonumber(redis.call('GET', KEYS[2]) or '0') " +
+            "local limit = tonumber(ARGV[2]) " +
+            "if used >= limit then return -3 end " +
+            "local next = redis.call('INCR', KEYS[2]) " +
+            "if next == 1 then redis.call('EXPIRE', KEYS[2], tonumber(ARGV[3])) end " +
+            "return limit - next",
+            Long.class);
+
+    private static final DefaultRedisScript<Long> ADD_BUDGET_TOKENS_SCRIPT = new DefaultRedisScript<>(
+            "local after = redis.call('INCRBY', KEYS[1], tonumber(ARGV[1])) " +
+            "if after == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2])) end " +
+            "return after",
+            Long.class);
+
     private final StringRedisTemplate redis;
     private final AiProperties props;
 
@@ -110,11 +142,57 @@ public class AiQuotaService {
         if (tokens <= 0) {
             return;
         }
-        Long after = redis.opsForValue().increment(budgetKey(), tokens);
-        if (after != null && after == tokens) {
-            redis.expire(budgetKey(), DAY_KEY_TTL);
-        }
+        redis.execute(
+                ADD_BUDGET_TOKENS_SCRIPT,
+                List.of(budgetKey()),
+                String.valueOf(tokens),
+                String.valueOf(DAY_KEY_TTL.toSeconds()));
     }
+
+    /**
+     * 单次 Redis 往返原子执行：加并发锁 → 校验全站预算 → 校验并扣减日配额。
+     * @return LockAndQuota(token, remaining)
+     */
+    public LockAndQuota acquireLockAndConsumeQuota(Long userId) {
+        String token = UUID.randomUUID().toString();
+        Long res = redis.execute(
+                ACQUIRE_LOCK_BUDGET_QUOTA_SCRIPT,
+                List.of(lockKey(userId), budgetKey(), quotaKey(userId)),
+                token,
+                String.valueOf(LOCK_TTL.toSeconds()),
+                String.valueOf(props.getDailyTokenBudget()),
+                String.valueOf(props.getDailyQuota()),
+                String.valueOf(DAY_KEY_TTL.toSeconds()));
+        if (res == null || res == -1L) {
+            throw new BizException(AiErrorCode.AI_STREAM_BUSY);
+        }
+        if (res == -2L) {
+            throw new BizException(AiErrorCode.AI_UNAVAILABLE, "今日全站 AI 预算已达上限，请明日再试");
+        }
+        if (res == -3L) {
+            throw new BizException(AiErrorCode.AI_QUOTA_EXCEEDED);
+        }
+        return new LockAndQuota(token, res.intValue());
+    }
+
+    /** 单次 Redis 往返原子执行：校验全站预算 → 校验并扣减日配额（用于摘要缓存未命中路径） */
+    public int checkBudgetAndConsumeQuota(Long userId) {
+        Long res = redis.execute(
+                CHECK_BUDGET_AND_CONSUME_QUOTA_SCRIPT,
+                List.of(budgetKey(), quotaKey(userId)),
+                String.valueOf(props.getDailyTokenBudget()),
+                String.valueOf(props.getDailyQuota()),
+                String.valueOf(DAY_KEY_TTL.toSeconds()));
+        if (res == null || res == -2L) {
+            throw new BizException(AiErrorCode.AI_UNAVAILABLE, "今日全站 AI 预算已达上限，请明日再试");
+        }
+        if (res == -3L) {
+            throw new BizException(AiErrorCode.AI_QUOTA_EXCEEDED);
+        }
+        return res.intValue();
+    }
+
+    public record LockAndQuota(String token, int remaining) {}
 
     public String getCachedSummary(Long postId, long commentCount) {
         return redis.opsForValue().get(summaryKey(postId, commentCount));

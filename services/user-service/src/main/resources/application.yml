@@ -5,6 +5,13 @@ server:
 spring:
   application:
     name: user-service
+  threads:
+    virtual:
+      enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 4
 
   # 配置中心：register-enabled 等开关要能热切换。
   # optional: 前缀保证 Nacos 不可用时不阻塞启动（P1.1 阶段优先保证可启动）。
@@ -12,6 +19,15 @@ spring:
     import: optional:nacos:${spring.application.name}.yaml?group=DEFAULT_GROUP&refreshEnabled=true
 
   cloud:
+    loadbalancer:
+      cache:
+        ttl: 15s
+    openfeign:
+      httpclient:
+        hc5:
+          enabled: true
+          max-connections: 200
+          max-connections-per-route: 50
     nacos:
       discovery:
         server-addr: ${NACOS_ADDR:127.0.0.1:8848}
@@ -27,13 +43,15 @@ spring:
 
   datasource:
     # 只连自己的 schema。u_user 只有 kuaikan_user.* 的权限（ADR 0006）
-    url: jdbc:mysql://${MYSQL_HOST:mysql}:${MYSQL_PORT:3306}/kuaikan_user?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://${MYSQL_HOST:mysql}:${MYSQL_PORT:3306}/kuaikan_user?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&useLocalSessionState=true&cacheResultSetMetadata=true&cacheServerConfiguration=true&elideSetAutoCommits=true&maintainTimeStats=false
     username: ${MYSQL_USER:u_user}
     password: ${MYSQL_PASSWORD:}
     hikari:
-      maximum-pool-size: 10
-      minimum-idle: 2
+      maximum-pool-size: 20
+      minimum-idle: 4
       connection-timeout: 3000
+      max-lifetime: 1800000
+      keepalive-time: 300000
 
   flyway:
     enabled: true

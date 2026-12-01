@@ -6,7 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import top.katzenyasax.kuaikan.common.error.AuthErrorCode;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
@@ -35,26 +35,33 @@ public class LoginService {
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
     private final SessionService sessionService;
+    private final TransactionTemplate tx;
 
     public LoginService(UserMapper userMapper, PasswordEncoder passwordEncoder,
-                        TokenService tokenService, SessionService sessionService) {
+                        TokenService tokenService, SessionService sessionService,
+                        TransactionTemplate tx) {
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
         this.sessionService = sessionService;
+        this.tx = tx;
     }
 
     public record TokenPair(String accessToken, long expiresInSeconds, String refreshToken,
                             User user) {
     }
 
-    @Transactional
+    private record IssuedBundle(TokenPair pair, String refreshJti) {
+    }
+
+    /**
+     * 登录：BCrypt / RSA / Redis 一律在事务外执行，避免高并发登录耗尽 HikariCP 连接池。
+     */
     public TokenPair login(String rawEmail, String password, String userAgent, String ip) {
         String email = rawEmail.trim().toLowerCase(Locale.ROOT);
         User user = userMapper.selectOne(
                 new LambdaQueryWrapper<User>().eq(User::getEmail, email).isNull(User::getDeletedAt));
 
-        // 用户不存在时也跑一次 BCrypt，避免通过响应耗时判断邮箱是否存在
         boolean passwordOk = user != null
                 && passwordEncoder.matches(password, user.getPasswordHash());
         if (user == null || !passwordOk) {
@@ -62,36 +69,30 @@ public class LoginService {
         }
 
         if (user.getStatus() != null && user.getStatus() == UserStatus.BANNED.code()) {
-            // 封禁必须能登录时被发现，且与"密码错误"区分开，否则用户无法理解发生了什么
             throw new BizException(AuthErrorCode.ACCOUNT_BANNED);
         }
 
-        TokenPair pair = issuePair(user, userAgent, ip);
+        String familyId = tokenService.newFamilyId();
+        TokenService.IssuedToken access = tokenService.issueAccess(user.getId(), user.getRoles());
+        TokenService.IssuedToken refresh = tokenService.issueRefresh(user.getId(), familyId);
+        sessionService.registerAccess(user.getId(), access.jti(), TokenService.ACCESS_TTL);
 
+        RefreshToken row = buildRefreshRow(user.getId(), refresh, familyId, userAgent, ip);
         User touch = new User();
         touch.setId(user.getId());
         touch.setLastLoginAt(LocalDateTime.now());
-        userMapper.updateById(touch);
+        tx.executeWithoutResult(status -> {
+            sessionService.saveRefresh(row);
+            userMapper.updateById(touch);
+        });
 
         log.info("登录成功 userId={} email={}", user.getId(), user.getEmail());
-        return pair;
+        return new TokenPair(access.value(), TokenService.ACCESS_TTL.toSeconds(), refresh.value(), user);
     }
 
     /**
-     * 续期 + 轮换。
-     *
-     * 判定表见 SessionService.ReplayVerdict：
-     *   首次使用 → 轮换
-     *   宽限期内重复 → 允许（多标签页），consumedAt 不更新
-     *   超过宽限期重放 → 吊销整族 + 401
-     *
-     * **noRollbackFor = BizException**：这是必须的。检测到重放时我们要
-     * "先吊销整族、再抛 401"，而默认的 @Transactional 会在抛出异常时把
-     * 吊销一起回滚掉——结果是"报告了发现泄漏，却没有真的处置"。
-     * 实测确认过：不加这个参数，DB 里 revoked_at 永远是 NULL。
-     * BizException 语义上就是"业务拒绝"，此前的写入都是有意的，不该回滚。
+     * 续期 + 轮换：RSA 验签与 Redis 操作在事务外执行，重放/封禁吊销单独提交。
      */
-    @Transactional(noRollbackFor = BizException.class)
     public TokenPair refresh(String refreshTokenValue, String userAgent, String ip) {
         JWTClaimsSet claims;
         try {
@@ -107,16 +108,13 @@ public class LoginService {
             throw new BizException(CommonErrorCode.UNAUTHORIZED);
         }
 
-        // 账号状态检查必须放在 judge() **之前**。
-        // 封禁会吊销该用户全部 refresh 行，如果先判 judge()，会先命中 REVOKED 返回 401，
-        // 前端永远看不到"账号已被封禁"——用户只会以为是普通的会话过期，
-        // 于是反复尝试重新登录。
+        // 账号状态检查必须放在 judge() 之前
         User user = userMapper.selectById(stored.getUserId());
         if (user == null || user.getDeletedAt() != null) {
             throw new BizException(CommonErrorCode.UNAUTHORIZED);
         }
         if (user.getStatus() != null && user.getStatus() == UserStatus.BANNED.code()) {
-            sessionService.revokeFamily(stored.getFamilyId());
+            tx.executeWithoutResult(s -> sessionService.revokeFamily(stored.getFamilyId()));
             throw new BizException(AuthErrorCode.ACCOUNT_BANNED);
         }
 
@@ -125,7 +123,7 @@ public class LoginService {
             case REVOKED, EXPIRED -> throw new BizException(CommonErrorCode.UNAUTHORIZED);
             case REPLAY -> {
                 SessionService.warnReplay(stored.getFamilyId(), jti);
-                sessionService.revokeFamily(stored.getFamilyId());
+                tx.executeWithoutResult(s -> sessionService.revokeFamily(stored.getFamilyId()));
                 sessionService.revokeAllAccess(userId);
                 throw new BizException(CommonErrorCode.UNAUTHORIZED);
             }
@@ -135,13 +133,19 @@ public class LoginService {
             default -> throw new BizException(CommonErrorCode.UNAUTHORIZED);
         }
 
-        TokenPair pair = issuePairInFamily(user, stored.getFamilyId(), userAgent, ip);
-        sessionService.markConsumed(stored, extractRefreshJti(pair.refreshToken()));
-        return pair;
+        TokenService.IssuedToken access = tokenService.issueAccess(user.getId(), user.getRoles());
+        TokenService.IssuedToken refresh = tokenService.issueRefresh(user.getId(), stored.getFamilyId());
+        sessionService.registerAccess(user.getId(), access.jti(), TokenService.ACCESS_TTL);
+
+        RefreshToken row = buildRefreshRow(user.getId(), refresh, stored.getFamilyId(), userAgent, ip);
+        tx.executeWithoutResult(s -> {
+            sessionService.saveRefresh(row);
+            sessionService.markConsumed(stored, refresh.jti());
+        });
+        return new TokenPair(access.value(), TokenService.ACCESS_TTL.toSeconds(), refresh.value(), user);
     }
 
     /** 登出：吊销当前 refresh + 立即删除 access 白名单（"立刻失效"） */
-    @Transactional(noRollbackFor = BizException.class)
     public void logout(String refreshTokenValue, String accessJti) {
         if (refreshTokenValue != null && !refreshTokenValue.isBlank()) {
             try {
@@ -204,35 +208,17 @@ public class LoginService {
         }
     }
 
-    private TokenPair issuePair(User user, String userAgent, String ip) {
-        return issuePairInFamily(user, tokenService.newFamilyId(), userAgent, ip);
-    }
-
-    private TokenPair issuePairInFamily(User user, String familyId, String userAgent, String ip) {
-        TokenService.IssuedToken access = tokenService.issueAccess(user.getId(), user.getRoles());
-        TokenService.IssuedToken refresh = tokenService.issueRefresh(user.getId(), familyId);
-
-        sessionService.registerAccess(user.getId(), access.jti(), TokenService.ACCESS_TTL);
-
+    private RefreshToken buildRefreshRow(Long userId, TokenService.IssuedToken refresh,
+                                         String familyId, String userAgent, String ip) {
         RefreshToken row = new RefreshToken();
-        row.setUserId(user.getId());
+        row.setUserId(userId);
         row.setJti(refresh.jti());
         row.setFamilyId(familyId);
         row.setIssuedAt(SessionService.toLocal(java.time.Instant.now()));
         row.setExpiresAt(SessionService.toLocal(refresh.expiresAt()));
         row.setUserAgent(userAgent == null ? null : truncate(userAgent, 255));
         row.setIp(ip);
-        sessionService.saveRefresh(row);
-
-        return new TokenPair(access.value(), TokenService.ACCESS_TTL.toSeconds(), refresh.value(), user);
-    }
-
-    private String extractRefreshJti(String refreshToken) {
-        try {
-            return tokenService.verify(refreshToken, "refresh").getJWTID();
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+        return row;
     }
 
     private String truncate(String value, int max) {

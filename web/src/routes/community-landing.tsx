@@ -1,10 +1,8 @@
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { Link } from 'react-router'
-import { motion } from 'framer-motion'
 import { Layers, Plus, Search, Users } from 'lucide-react'
 import { useSession } from '@/features/auth/session'
 import { useCommunityList, useMyCommunities } from '@/features/community/api'
-import { CreateCommunityDialog } from '@/features/community/create-community-dialog'
 import { getCommunityChroma } from '@/shared/theme/community-chroma'
 import { Avatar } from '@/shared/ui/avatar'
 import { LuminousIcon } from '@/shared/ui/brand-mark'
@@ -13,6 +11,12 @@ import { Card } from '@/shared/ui/card'
 import { Empty } from '@/shared/ui/empty'
 import { Input } from '@/shared/ui/field'
 import { Skeleton } from '@/shared/ui/skeleton'
+
+const CreateCommunityDialog = lazy(() =>
+  import('@/features/community/create-community-dialog').then((m) => ({
+    default: m.CreateCommunityDialog,
+  })),
+)
 
 export function CommunityLanding() {
   const status = useSession((s) => s.status)
@@ -112,16 +116,11 @@ export function CommunityLanding() {
           <Empty title="没有找到匹配的社群" description="换个关键词试试，或亲手创建一个新社群。" />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((c, idx) => {
+            {items.map((c) => {
               const name = c.name ?? ''
               const chroma = getCommunityChroma(name)
               return (
-                <motion.div
-                  key={c.id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.25, delay: Math.min(idx * 0.035, 0.28) }}
-                >
+                <div key={c.id}>
                   <Link to={`/c/${encodeURIComponent(name)}`} className="block h-full">
                     <Card padding="none" className="group flex h-full flex-col overflow-hidden rounded-3xl transition-transform hover:-translate-y-1">
                       <div className="h-1.5 w-full" style={{ background: chroma.gradient }} />
@@ -144,14 +143,18 @@ export function CommunityLanding() {
                       </div>
                     </Card>
                   </Link>
-                </motion.div>
+                </div>
               )
             })}
           </div>
         )}
       </section>
 
-      <CreateCommunityDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+      {createOpen && (
+        <Suspense fallback={null}>
+          <CreateCommunityDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

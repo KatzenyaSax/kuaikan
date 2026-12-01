@@ -1,6 +1,8 @@
 package top.katzenyasax.kuaikan.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.stereotype.Service;
 import top.katzenyasax.kuaikan.ai.domain.AiProfileEntry;
 import top.katzenyasax.kuaikan.ai.mapper.AiProfileEntryMapper;
@@ -10,8 +12,10 @@ import top.katzenyasax.kuaikan.common.error.AiErrorCode;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -29,6 +33,10 @@ public class AiProfileService {
             AiProfileEntry.CAT_OTHER);
 
     private final AiProfileEntryMapper mapper;
+    private final Cache<Long, Optional<String>> promptCache = Caffeine.newBuilder()
+            .maximumSize(2_000)
+            .expireAfterWrite(Duration.ofMinutes(5))
+            .build();
 
     public AiProfileService(AiProfileEntryMapper mapper) {
         this.mapper = mapper;
@@ -67,6 +75,7 @@ public class AiProfileService {
         entry.setEnabled(enabled);
         entry.setSource(source);
         mapper.insert(entry);
+        promptCache.invalidate(userId);
         return ProfileEntryView.of(mapper.selectById(entry.getId()));
     }
 
@@ -85,12 +94,14 @@ public class AiProfileService {
             existing.setEnabled(req.enabled() ? 1 : 0);
         }
         mapper.updateById(existing);
+        promptCache.invalidate(userId);
         return ProfileEntryView.of(mapper.selectById(existing.getId()));
     }
 
     public void deleteEntry(Long userId, Long id) {
         requireOwned(userId, id);
         mapper.deleteById(id);
+        promptCache.invalidate(userId);
     }
 
     /** 渲染为注入 system prompt 的最高权威个人档案段落（停用条目绝不注入） */
@@ -98,12 +109,17 @@ public class AiProfileService {
         if (userId == null) {
             return null;
         }
+        Optional<String> cached = promptCache.getIfPresent(userId);
+        if (cached != null) {
+            return cached.orElse(null);
+        }
         List<AiProfileEntry> enabledRows = mapper.selectList(new LambdaQueryWrapper<AiProfileEntry>()
                 .eq(AiProfileEntry::getUserId, userId)
                 .eq(AiProfileEntry::getEnabled, 1)
                 .orderByAsc(AiProfileEntry::getCategory)
                 .orderByDesc(AiProfileEntry::getUpdatedAt));
         if (enabledRows.isEmpty()) {
+            promptCache.put(userId, Optional.empty());
             return null;
         }
         StringBuilder sb = new StringBuilder("【用户个人 AI 档案（最高权威优先级，回答与写作须优先遵循）】\n");
@@ -111,7 +127,9 @@ public class AiProfileService {
             sb.append("- [").append(categoryLabel(e.getCategory())).append("] ")
                     .append(e.getContent()).append("\n");
         }
-        return sb.toString().trim();
+        String rendered = sb.toString().trim();
+        promptCache.put(userId, Optional.of(rendered));
+        return rendered;
     }
 
     private AiProfileEntry requireOwned(Long userId, Long id) {

@@ -101,15 +101,8 @@ public class PostService {
     }
 
     /**
-     * 发帖。
-     *
-     * 唯一一次写路径跨服务调用：问 community-service 要成员关系的**权威答案**。
-     * 这不是"抄别人的数据"，是"问别人的数据"——不问就判不了，所以这个依赖是
-     * 必要的（ADR 0009 里辨析过这两者的区别）。
-     *
-     * 调用失败一律 50300：宁可发帖失败，也不要让"不确定是不是成员"的人发出去。
+     * 发帖：远程成员校验在事务外，本地写帖 + outbox 由 TransactionTemplate 包成短事务。
      */
-    @Transactional
     public PostDetail create(Long userId, CreatePostRequest req) {
         // 判断顺序钉在 MembershipGuard 里：41001 → 41006（被封禁）→ 41004
         MembershipGuard.requireCanWrite(membershipClient, req.communityId(), userId, "发帖", log);
@@ -121,11 +114,11 @@ public class PostService {
         post.setTitle(req.title().trim());
         post.setBody(req.body());
         post.setStatus(Post.STATUS_NORMAL);
-        postMapper.insert(post);
 
-        // 索引刷新事件与帖子插入在**同一个本地事务**里：
-        // 事务提交 = 事件一定被记住；回滚 = 事件也不会留下。
-        enqueuePostCreated(post);
+        transactionTemplate.executeWithoutResult(status -> {
+            postMapper.insert(post);
+            enqueuePostCreated(post);
+        });
 
         log.info("帖子已发布 id={} communityId={} authorId={}",
                 post.getId(), post.getCommunityId(), userId);
@@ -158,7 +151,7 @@ public class PostService {
      * 零额外跨服务调用——最热的那条路径不允许变慢。
      */
     public void delete(Long userId, Long postId) {
-        Post post = postMapper.selectById(postId);
+        Post post = postMapper.selectMetaById(postId);
         // 已删除的帖子对外一律「不存在」，不区分 404 与 403
         if (post == null) {
             throw new BizException(ContentErrorCode.POST_NOT_FOUND);
@@ -219,11 +212,13 @@ public class PostService {
      */
     @org.springframework.transaction.annotation.Transactional
     public long recordShare(Long postId) {
-        // 先确认帖子存在：给一个不存在的 id 加 1 是无意义的写
-        getById(postId);
+        Post meta = postMapper.selectMetaById(postId);
+        if (meta == null || meta.getStatus() == null || Post.STATUS_NORMAL != meta.getStatus()) {
+            throw new BizException(ContentErrorCode.POST_NOT_FOUND);
+        }
         postMapper.incrementShareCount(postId);
-        Post fresh = postMapper.selectById(postId);
-        return fresh == null || fresh.getShareCount() == null ? 0 : fresh.getShareCount();
+        Long freshCount = postMapper.selectShareCount(postId);
+        return freshCount == null ? 0 : freshCount;
     }
 
     /**

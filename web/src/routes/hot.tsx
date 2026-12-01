@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { motion } from 'framer-motion'
 import {
   ArrowUpRight,
   Crown,
@@ -144,12 +143,9 @@ export function HotPage() {
                     <div className="mt-4 space-y-2.5">
                       {/* 动画热度能量条 */}
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-input)]">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{ width: `${String(pct)}%` }}
-                          transition={{ duration: 0.7, delay: idx * 0.1, ease: [0.22, 1, 0.36, 1] }}
-                          className="h-full rounded-full"
-                          style={{ background: podiumStyle.grad }}
+                        <div
+                          className="h-full rounded-full transition-[width] duration-500"
+                          style={{ width: `${String(pct)}%`, background: podiumStyle.grad }}
                         />
                       </div>
 
@@ -172,12 +168,9 @@ export function HotPage() {
               )
 
               return (
-                <motion.div
+                <div
                   key={item.postId}
                   data-testid="hot-item"
-                  initial={{ opacity: 0, y: 14 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.35, delay: idx * 0.08 }}
                   className={podiumStyle.order}
                 >
                   {href ? (
@@ -187,7 +180,7 @@ export function HotPage() {
                   ) : (
                     card
                   )}
-                </motion.div>
+                </div>
               )
             })}
           </div>
@@ -242,12 +235,9 @@ export function HotPage() {
                             <span className="text-[11px] text-muted-foreground">社群已下线</span>
                           )}
                           <div className="hidden h-1 max-w-[160px] flex-1 overflow-hidden rounded-full bg-[var(--bg-input)] sm:block">
-                            <motion.div
-                              initial={{ width: 0 }}
-                              animate={{ width: `${String(pct)}%` }}
-                              transition={{ duration: 0.5, delay: Math.min(idx * 0.025, 0.35) }}
-                              className="h-full rounded-full"
-                              style={{ background: chroma.gradient }}
+                            <div
+                              className="h-full rounded-full transition-[width] duration-500"
+                              style={{ width: `${String(pct)}%`, background: chroma.gradient }}
                             />
                           </div>
                         </div>

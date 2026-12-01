@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { api } from '@/shared/api/client'
 import type { OkData, RequestBody } from '@/shared/api/typed'
 
@@ -36,6 +37,15 @@ export function useCommunityDetail(name: string | undefined) {
     queryKey: ['community', 'detail', name],
     queryFn: () => api.get<CommunityDetail>(`${BASE}/${encodeURIComponent(name ?? '')}`),
     enabled: Boolean(name),
+  })
+}
+
+export function prefetchCommunityDetail(queryClient: QueryClient, name: string | undefined) {
+  if (!name) return
+  void queryClient.prefetchQuery({
+    queryKey: ['community', 'detail', name],
+    queryFn: () => api.get<CommunityDetail>(`${BASE}/${encodeURIComponent(name)}`),
+    staleTime: 30_000,
   })
 }
 

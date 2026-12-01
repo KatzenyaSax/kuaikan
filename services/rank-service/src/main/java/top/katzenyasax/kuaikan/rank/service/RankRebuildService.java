@@ -1,8 +1,13 @@
 package top.katzenyasax.kuaikan.rank.service;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.RedisOperations;
+import org.springframework.data.redis.core.SessionCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import top.katzenyasax.kuaikan.common.api.Result;
@@ -10,7 +15,6 @@ import top.katzenyasax.kuaikan.rank.config.RankProperties;
 import top.katzenyasax.kuaikan.rank.feign.CommunityRefClient;
 import top.katzenyasax.kuaikan.rank.feign.ContentRankClient;
 import top.katzenyasax.kuaikan.rank.feign.InteractionDeltaClient;
-import top.katzenyasax.kuaikan.rank.feign.dto.CommunityRefView;
 import top.katzenyasax.kuaikan.rank.feign.dto.RankCandidateView;
 import top.katzenyasax.kuaikan.rank.feign.dto.SinceRequestView;
 import top.katzenyasax.kuaikan.rank.feign.dto.SinceResponseView;
@@ -21,9 +25,10 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 
 /**
  * 热榜重建。每 5 分钟一次，全量重算，版本化原子切换。
@@ -75,8 +80,11 @@ public class RankRebuildService {
     private final CommunityRefClient communityClient;
     private final StringRedisTemplate redis;
 
-    /** 社群名不可变，可以永久缓存。上限防止无限增长 */
-    private final Map<Long, String> communityNames = new ConcurrentHashMap<>();
+    /** 社群名不可变，Caffeine 有界缓存避免无界增长 */
+    private final Cache<Long, String> communityNames = Caffeine.newBuilder()
+            .maximumSize(5_000)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
 
     public RankRebuildService(RankProperties props,
                               HeatFormula formula,
@@ -172,11 +180,18 @@ public class RankRebuildService {
         return out;
     }
 
+    private record ScoredCandidate(
+            String postId,
+            double score,
+            String title,
+            Long communityId,
+            String authorId) {}
+
     private List<RankQueryService.Entry> score(List<RankCandidateView> candidates,
                                                Map<String, SinceResponseView> deltas,
                                                int halfLifeHours) {
         long now = System.currentTimeMillis();
-        List<RankQueryService.Entry> all = new ArrayList<>(candidates.size());
+        List<ScoredCandidate> scored = new ArrayList<>(candidates.size());
         for (RankCandidateView c : candidates) {
             SinceResponseView d = deltas.get(String.valueOf(c.postId()));
             long likeDelta = d == null ? 0 : d.likeDelta();
@@ -192,16 +207,34 @@ public class RankRebuildService {
             if (score < props.getMinScore()) {
                 continue;
             }
-            all.add(new RankQueryService.Entry(
+            scored.add(new ScoredCandidate(
                     String.valueOf(c.postId()),
                     score,
                     c.title(),
-                    communityName(c.communityId()),
+                    c.communityId(),
                     c.authorId() == null ? null : String.valueOf(c.authorId())));
         }
-        all.sort(Comparator.comparingDouble(RankQueryService.Entry::score).reversed()
-                .thenComparing(RankQueryService.Entry::postId));
-        return all.size() > props.getTopN() ? all.subList(0, props.getTopN()) : all;
+        scored.sort(Comparator.comparingDouble(ScoredCandidate::score).reversed()
+                .thenComparing(ScoredCandidate::postId));
+        List<ScoredCandidate> top = scored.size() > props.getTopN()
+                ? scored.subList(0, props.getTopN())
+                : scored;
+
+        Set<Long> topCommunityIds = new LinkedHashSet<>();
+        for (ScoredCandidate sc : top) {
+            if (sc.communityId() != null) {
+                topCommunityIds.add(sc.communityId());
+            }
+        }
+        Map<Long, String> resolvedNames = batchCommunityNames(topCommunityIds);
+
+        List<RankQueryService.Entry> entries = new ArrayList<>(top.size());
+        for (ScoredCandidate sc : top) {
+            String cname = sc.communityId() == null ? null : resolvedNames.get(sc.communityId());
+            entries.add(new RankQueryService.Entry(
+                    sc.postId(), sc.score(), sc.title(), cname, sc.authorId()));
+        }
+        return entries;
     }
 
     private static double hoursBetween(LocalDateTime from, long nowMillis) {
@@ -212,29 +245,39 @@ public class RankRebuildService {
         return Math.max(0, (nowMillis - fromMillis) / 3_600_000.0);
     }
 
-    private String communityName(Long communityId) {
-        if (communityId == null) {
-            return null;
+    private Map<Long, String> batchCommunityNames(Set<Long> ids) {
+        Map<Long, String> out = new HashMap<>(ids.size() * 2);
+        if (ids.isEmpty()) {
+            return out;
         }
-        String cached = communityNames.get(communityId);
-        if (cached != null) {
-            return cached;
+        List<String> missing = new ArrayList<>();
+        for (Long id : ids) {
+            String cached = communityNames.getIfPresent(id);
+            if (cached != null) {
+                out.put(id, cached);
+            } else {
+                missing.add(String.valueOf(id));
+            }
+        }
+        if (missing.isEmpty()) {
+            return out;
         }
         try {
-            Result<CommunityRefView> result = communityClient.byId(communityId);
-            CommunityRefView ref = result == null ? null : result.data();
-            if (ref == null || !ref.exists() || ref.name() == null) {
-                return null;
+            Result<List<CommunityRefClient.CommunityNameView>> res =
+                    communityClient.batch(new CommunityRefClient.BatchCommunitiesRequest(missing));
+            if (res != null && res.data() != null) {
+                for (CommunityRefClient.CommunityNameView v : res.data()) {
+                    if (v != null && v.id() != null && v.name() != null) {
+                        communityNames.put(v.id(), v.name());
+                        out.put(v.id(), v.name());
+                    }
+                }
             }
-            if (communityNames.size() < 1000) {
-                communityNames.put(communityId, ref.name());
-            }
-            return ref.name();
         } catch (Exception e) {
             // 拿不到社群名不影响上榜——只是前端少显示一行
-            log.debug("社群名解析失败 communityId={} {}", communityId, e.toString());
-            return null;
+            log.debug("批量社群名解析失败 {}", e.toString());
         }
+        return out;
     }
 
     /**
@@ -248,21 +291,27 @@ public class RankRebuildService {
         String zsetKey = RankQueryService.zsetKey(range, version);
         String metaKey = RankQueryService.metaKey(range, version);
 
-        if (!entries.isEmpty()) {
-            // 50 条 ZADD：对 5 分钟一次的定时任务完全够，不需要 pipeline 的复杂度
-            for (RankQueryService.Entry e : entries) {
-                redis.opsForZSet().add(zsetKey, e.postId(), e.score());
-            }
-            Map<String, String> meta = new HashMap<>();
-            for (RankQueryService.Entry e : entries) {
-                meta.put(e.postId(), e.metaJson());
-            }
-            redis.opsForHash().putAll(metaKey, meta);
+        Set<ZSetOperations.TypedTuple<String>> tuples = new LinkedHashSet<>(entries.size());
+        Map<String, String> meta = new HashMap<>(entries.size() * 2);
+        for (RankQueryService.Entry e : entries) {
+            tuples.add(ZSetOperations.TypedTuple.of(e.postId(), e.score()));
+            meta.put(e.postId(), e.metaJson());
         }
 
-        // 新版本给一个 TTL：它被下一版取代后自然会过期，不需要显式清理
-        redis.expire(zsetKey, OLD_VERSION_TTL);
-        redis.expire(metaKey, OLD_VERSION_TTL);
+        redis.executePipelined(new SessionCallback<>() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public Object execute(RedisOperations operations) {
+                if (!entries.isEmpty()) {
+                    operations.opsForZSet().add(zsetKey, tuples);
+                    operations.opsForHash().putAll(metaKey, meta);
+                }
+                // 新版本给一个 TTL：它被下一版取代后自然会过期，不需要显式清理
+                operations.expire(zsetKey, OLD_VERSION_TTL);
+                operations.expire(metaKey, OLD_VERSION_TTL);
+                return null;
+            }
+        });
 
         // 唯一的原子切换
         redis.opsForValue().set(RankQueryService.currentKey(range), version);

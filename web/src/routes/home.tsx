@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { Link } from 'react-router'
-import { motion } from 'framer-motion'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
   Clock,
@@ -12,9 +12,8 @@ import {
   Users,
 } from 'lucide-react'
 import { useSession } from '@/features/auth/session'
-import { useCommunityList } from '@/features/community/api'
-import { CreateCommunityDialog } from '@/features/community/create-community-dialog'
-import { useLatestPosts } from '@/features/content/api'
+import { prefetchCommunityDetail, useCommunityList } from '@/features/community/api'
+import { prefetchPostDetail, useLatestPosts } from '@/features/content/api'
 import { PostFeed } from '@/features/content/post-feed'
 import { useHotRank } from '@/features/rank/api'
 import { getCommunityChroma } from '@/shared/theme/community-chroma'
@@ -26,7 +25,14 @@ import { Empty } from '@/shared/ui/empty'
 import { Pill } from '@/shared/ui/pill'
 import { Skeleton } from '@/shared/ui/skeleton'
 
+const CreateCommunityDialog = lazy(() =>
+  import('@/features/community/create-community-dialog').then((m) => ({
+    default: m.CreateCommunityDialog,
+  })),
+)
+
 export function HomePage() {
+  const queryClient = useQueryClient()
   const status = useSession((s) => s.status)
   const [cursor, setCursor] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -46,12 +52,7 @@ export function HomePage() {
          ==================================================================== */}
       <section className="grid gap-5 lg:grid-cols-12">
         {/* 左侧 Hero Bento (7列) */}
-        <motion.div
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-          className="lg:col-span-7"
-        >
+        <div className="lg:col-span-7">
           <Card
             padding="lg"
             className="relative flex h-full flex-col justify-between overflow-hidden rounded-3xl"
@@ -125,15 +126,10 @@ export function HomePage() {
               )}
             </div>
           </Card>
-        </motion.div>
+        </div>
 
         {/* 右侧今日热榜速览 Bento (5列) */}
-        <motion.div
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
-          className="lg:col-span-5"
-        >
+        <div className="lg:col-span-5">
           <Card padding="md" className="flex h-full flex-col justify-between rounded-3xl">
             <div className="space-y-3.5">
               <div className="flex items-center justify-between">
@@ -207,7 +203,12 @@ export function HomePage() {
                     )
 
                     return href ? (
-                      <Link key={item.postId} to={href} className="block">
+                      <Link
+                        key={item.postId}
+                        to={href}
+                        onMouseEnter={() => prefetchPostDetail(queryClient, item.postId)}
+                        className="block"
+                      >
                         {row}
                       </Link>
                     ) : (
@@ -218,7 +219,7 @@ export function HomePage() {
               )}
             </div>
           </Card>
-        </motion.div>
+        </div>
       </section>
 
       {/* ====================================================================
@@ -256,19 +257,15 @@ export function HomePage() {
             data-testid="community-list"
             className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
           >
-            {commItems.map((c, idx) => {
+            {commItems.map((c) => {
               const name = c.name ?? ''
               const chroma = getCommunityChroma(name)
               return (
-                <motion.div
-                  key={c.id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.28, delay: Math.min(idx * 0.04, 0.3) }}
-                >
+                <div key={c.id}>
                   <Link
                     to={`/c/${encodeURIComponent(name)}`}
                     data-testid="community-card"
+                    onMouseEnter={() => prefetchCommunityDetail(queryClient, name)}
                     className="block h-full"
                   >
                     <Card
@@ -310,7 +307,7 @@ export function HomePage() {
                       </div>
                     </Card>
                   </Link>
-                </motion.div>
+                </div>
               )
             })}
           </div>
@@ -363,7 +360,11 @@ export function HomePage() {
         />
       </section>
 
-      <CreateCommunityDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+      {createOpen && (
+        <Suspense fallback={null}>
+          <CreateCommunityDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

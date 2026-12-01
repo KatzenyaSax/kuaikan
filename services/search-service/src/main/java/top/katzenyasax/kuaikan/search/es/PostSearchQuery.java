@@ -27,6 +27,7 @@ import java.util.Map;
  * @param searchAfter 上一页最后一条命中的 {@code sort} 数组；空表示第一页
  * @param limit       返回条数（1 起）
  * @param highlight   是否要高亮（对外要，对内不要 —— AI 读的是原文）
+ * @param includeBody 是否需要在 {@code _source} 返回完整正文
  */
 public record PostSearchQuery(
         SearchSort sort,
@@ -34,8 +35,19 @@ public record PostSearchQuery(
         List<Map<String, Object>> filters,
         List<JsonNode> searchAfter,
         int limit,
-        boolean highlight
+        boolean highlight,
+        boolean includeBody
 ) {
+
+    public PostSearchQuery(
+            SearchSort sort,
+            String keyword,
+            List<Map<String, Object>> filters,
+            List<JsonNode> searchAfter,
+            int limit,
+            boolean highlight) {
+        this(sort, keyword, filters, searchAfter, limit, highlight, true);
+    }
 
     public PostSearchQuery {
         if (sort == null) {

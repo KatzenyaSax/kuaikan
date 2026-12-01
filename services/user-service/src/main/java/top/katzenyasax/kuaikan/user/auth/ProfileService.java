@@ -14,6 +14,8 @@ import top.katzenyasax.kuaikan.common.outbox.OutboxEvent;
 import top.katzenyasax.kuaikan.common.outbox.OutboxMapper;
 import top.katzenyasax.kuaikan.user.domain.User;
 import top.katzenyasax.kuaikan.user.mapper.UserMapper;
+import top.katzenyasax.kuaikan.user.service.FollowService;
+import top.katzenyasax.kuaikan.user.service.UserSummaryCache;
 import top.katzenyasax.kuaikan.user.web.dto.UpdateProfileRequest;
 import top.katzenyasax.kuaikan.user.web.dto.UserProfile;
 
@@ -38,15 +40,21 @@ public class ProfileService {
     private final LoginService loginService;
     private final OutboxMapper outboxMapper;
     private final ObjectMapper objectMapper;
+    private final UserSummaryCache userSummaryCache;
+    private final FollowService followService;
 
     public ProfileService(UserMapper userMapper,
                           LoginService loginService,
                           OutboxMapper outboxMapper,
-                          ObjectMapper objectMapper) {
+                          ObjectMapper objectMapper,
+                          UserSummaryCache userSummaryCache,
+                          FollowService followService) {
         this.userMapper = userMapper;
         this.loginService = loginService;
         this.outboxMapper = outboxMapper;
         this.objectMapper = objectMapper;
+        this.userSummaryCache = userSummaryCache;
+        this.followService = followService;
     }
 
     @Transactional
@@ -58,37 +66,38 @@ public class ProfileService {
             throw new BizException(CommonErrorCode.PARAM_INVALID, "没有需要更新的字段");
         }
 
-        // 昵称是否**真的变了**：与入库前那一行比，而不是看请求里有没有这个字段。
-        // 前端每次保存资料都会把昵称原样带上，按「传了就算改动」会让每次保存都
-        // 触发一次全量 _update_by_query，代价是上百个索引文档重写。
         String newNickname = req.nickname() == null ? null : req.nickname().trim();
         boolean nicknameChanged = newNickname != null
                 && !newNickname.equals(before.getNickname());
 
-        // 必须用 UpdateWrapper 而不是 updateById：
-        // MyBatis-Plus 默认忽略 null 字段，那样"清空头像"会变成"不改头像"。
         LambdaUpdateWrapper<User> update = new LambdaUpdateWrapper<User>().eq(User::getId, userId);
         if (req.nickname() != null) {
             update.set(User::getNickname, newNickname);
         }
+        String newAvatarUrl = before.getAvatarUrl();
         if (req.avatarUrl() != null) {
             String url = req.avatarUrl().trim();
-            update.set(User::getAvatarUrl, url.isEmpty() ? null : url);
+            newAvatarUrl = url.isEmpty() ? null : url;
+            update.set(User::getAvatarUrl, newAvatarUrl);
         }
         userMapper.update(null, update);
 
-        // 昵称变了才发事件：与资料更新在**同一个本地事务**，
-        // 事务提交 = 事件一定被记住；回滚 = 事件也不会留下。
-        // 搜索索引靠它同步历史帖子里反范式拷贝的 authorNickname。
         if (nicknameChanged) {
             enqueueUserProfileUpdated(userId, newNickname);
         }
+        userSummaryCache.evict(userId);
+        followService.evictProfile(userId);
 
         log.info("资料已更新 userId={} nicknameChanged={} avatarChanged={}",
                 userId, nicknameChanged, req.avatarUrl() != null);
 
-        // 重新读一次，返回库里真实的值（而不是我们以为写进去的值）
-        return UserProfile.of(loginService.requireActiveUser(userId));
+        return new UserProfile(
+                before.getId(),
+                before.getEmail(),
+                newNickname != null ? newNickname : before.getNickname(),
+                newAvatarUrl,
+                before.getRoles(),
+                before.getCreatedAt());
     }
 
     /**

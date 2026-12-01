@@ -60,9 +60,46 @@ public interface InteractionMapper extends BaseMapper<Interaction> {
      *
      * 多取一条判下一页由调用方做（limit 传 size + 1）。
      */
+    record KindTargetCount(int kind, Long targetId, long cnt) {
+    }
+
+    record UserTargetKind(int kind, Long targetId) {
+    }
+
     @Select("""
             <script>
-            SELECT * FROM t_interaction
+            SELECT kind, target_id AS targetId, COUNT(*) AS cnt FROM t_interaction
+            WHERE kind IN (1, 2) AND target_type = #{targetType} AND target_id IN
+              <foreach collection="targetIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+            GROUP BY kind, target_id
+            </script>
+            """)
+    List<KindTargetCount> countByTargetType(@Param("targetType") int targetType,
+                                            @Param("targetIds") List<Long> targetIds);
+
+    @Select("""
+            <script>
+            SELECT kind, target_id AS targetId FROM t_interaction
+            WHERE user_id = #{userId} AND kind IN (1, 2) AND target_type = 1 AND target_id IN
+              <foreach collection="targetIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+            </script>
+            """)
+    List<UserTargetKind> selectUserPostStates(@Param("userId") Long userId,
+                                              @Param("targetIds") List<Long> targetIds);
+
+    @Select("""
+            <script>
+            SELECT target_id AS targetId FROM t_interaction
+            WHERE user_id = #{userId} AND kind = 1 AND target_type = 2 AND target_id IN
+              <foreach collection="targetIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+            </script>
+            """)
+    List<Long> selectUserCommentLikes(@Param("userId") Long userId,
+                                      @Param("targetIds") List<Long> targetIds);
+
+    @Select("""
+            <script>
+            SELECT id, target_id, created_at FROM t_interaction
             WHERE user_id = #{userId} AND kind = #{kind} AND target_type = #{targetType}
             <if test="cursorAt != null">
               AND (created_at, id) &lt; (#{cursorAt}, #{cursorId})

@@ -1,5 +1,6 @@
 package top.katzenyasax.kuaikan.notification.service;
 
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -11,24 +12,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * SSE 长连接注册表与推送。
- *
- * <h2>SSE 是「提示通道」，不是「投递通道」</h2>
- *
- * 消息的真相在 MySQL。这里只负责让红点及时亮。
- * <b>断线期间的消息不补发</b>——重连后前端重新拉一次未读数和第一页即可。
- *
- * 不这么定位的话就会去做 {@code Last-Event-ID} 补发、ACK、重投……
- * 那是在重新实现一个消息队列，而消息本来就已经可靠地存好了。
- *
- * <h2>单实例的已知限制</h2>
- *
- * 连接存在本进程的 Map 里。多实例部署时，用户连在 A 实例上、
- * 事件在 B 实例上被消费，推送就会落空——需要 Redis pub/sub 转一层。
- * <b>P4 是单实例</b>，先不做；这条写在这里，免得以后有人以为它能直接水平扩容。
- */
 @Service
 public class SseService {
 
@@ -41,6 +30,17 @@ public class SseService {
     private static final long HEARTBEAT_MS = 15_000L;
 
     private final Map<Long, Set<SseEmitter>> emitters = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService expiryScheduler =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "sse-token-expiry");
+                t.setDaemon(true);
+                return t;
+            });
+
+    @PreDestroy
+    public void shutdown() {
+        expiryScheduler.shutdownNow();
+    }
 
     /**
      * 建立连接。
@@ -51,44 +51,43 @@ public class SseService {
         SseEmitter emitter = new SseEmitter(EMITTER_TIMEOUT_MS);
         emitters.computeIfAbsent(userId, k -> new CopyOnWriteArraySet<>()).add(emitter);
 
+        AtomicReference<ScheduledFuture<?>> expiryFutureRef = new AtomicReference<>();
         Runnable cleanup = () -> {
-            Set<SseEmitter> set = emitters.get(userId);
-            if (set != null) {
-                set.remove(emitter);
-                if (set.isEmpty()) {
-                    emitters.remove(userId);
-                }
+            ScheduledFuture<?> future = expiryFutureRef.getAndSet(null);
+            if (future != null) {
+                future.cancel(false);
             }
+            removeEmitter(userId, emitter);
         };
         emitter.onCompletion(cleanup);
         emitter.onTimeout(cleanup);
         emitter.onError(e -> cleanup.run());
 
         try {
-            // 首帧：让客户端的 fetch 流立刻拿到字节，否则某些代理会一直等到超时
             emitter.send(SseEmitter.event().name("connected").data(String.valueOf(userId)));
         } catch (IOException e) {
             cleanup.run();
             throw new IllegalStateException("SSE 首帧发送失败", e);
         }
 
-        scheduleTokenExpiry(userId, emitter, tokenExpEpochSecond, cleanup);
+        scheduleTokenExpiry(userId, emitter, tokenExpEpochSecond, cleanup, expiryFutureRef);
         log.info("SSE 已连接 userId={} 当前连接数={}", userId, emitters.getOrDefault(userId, Set.of()).size());
         return emitter;
     }
 
+    private void removeEmitter(Long userId, SseEmitter emitter) {
+        emitters.computeIfPresent(userId, (k, set) -> {
+            set.remove(emitter);
+            return set.isEmpty() ? null : set;
+        });
+    }
+
     /**
-     * token 到点主动断流。
-     *
-     * <b>为什么要自己断</b>：网关只在**建立连接时**验一次 JWT。
-     * 连接建立之后那个 token 就算过期了也没人管，于是会留下一个
-     * "还连着、但已经是个无主连接"的 SSE——服务端持续给它推消息，
-     * 而用户可能已经登出或换了账号。
-     *
-     * 发一个 {@code expired} 事件再 complete，让客户端带着新 token 重连。
+     * token 到点主动断流（复用单线程 ScheduledExecutorService，断开时立即 cancel，零线程泄漏）。
      */
     private void scheduleTokenExpiry(Long userId, SseEmitter emitter,
-                                    Long tokenExpEpochSecond, Runnable cleanup) {
+                                     Long tokenExpEpochSecond, Runnable cleanup,
+                                     AtomicReference<ScheduledFuture<?>> expiryFutureRef) {
         if (tokenExpEpochSecond == null) {
             return;
         }
@@ -97,18 +96,14 @@ public class SseService {
             expire(emitter, cleanup);
             return;
         }
-        Thread t = new Thread(() -> {
+        ScheduledFuture<?> future = expiryScheduler.schedule(() -> {
             try {
-                Thread.sleep(delayMs);
                 expire(emitter, cleanup);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             } catch (Exception e) {
                 log.debug("SSE token 断流任务异常 userId={} {}", userId, e.toString());
             }
-        }, "sse-exp-" + userId);
-        t.setDaemon(true);
-        t.start();
+        }, delayMs, TimeUnit.MILLISECONDS);
+        expiryFutureRef.set(future);
     }
 
     private void expire(SseEmitter emitter, Runnable cleanup) {
@@ -138,23 +133,12 @@ public class SseService {
                 try {
                     emitter.send(SseEmitter.event().comment("ping"));
                 } catch (Exception e) {
-                    // 发不出去说明连接已断，摘掉即可。不要在这里重试：
-                    // 前端重连后会自己拉一次未读数，不需要服务端补偿。
-                    set.remove(emitter);
-                    if (set.isEmpty()) {
-                        emitters.remove(userId);
-                    }
+                    removeEmitter(userId, emitter);
                 }
             }
         });
     }
 
-    /**
-     * 推一条新消息的提醒。
-     *
-     * 只推"有新消息"这个信号，不推消息内容——内容由客户端主动拉。
-     * 这样即使推送体丢了，也只是红点晚一点亮，而不是显示出错误的内容。
-     */
     public void pushNewMessage(Long userId, String messageId, String type) {
         Set<SseEmitter> set = emitters.get(userId);
         if (set == null || set.isEmpty()) {
@@ -166,10 +150,7 @@ public class SseService {
                         .name("message")
                         .data(Map.of("id", messageId, "type", type)));
             } catch (Exception e) {
-                set.remove(emitter);
-                if (set.isEmpty()) {
-                    emitters.remove(userId);
-                }
+                removeEmitter(userId, emitter);
             }
         }
     }

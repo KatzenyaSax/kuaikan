@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import top.katzenyasax.kuaikan.common.mq.Topics;
 import top.katzenyasax.kuaikan.common.mq.UserProfileUpdated;
+import top.katzenyasax.kuaikan.search.service.DirectoryService;
 import top.katzenyasax.kuaikan.search.service.PostIndexService;
 
 /**
@@ -21,19 +22,29 @@ import top.katzenyasax.kuaikan.search.service.PostIndexService;
 public class UserProfileUpdatedConsumer extends AbstractSearchEventConsumer<UserProfileUpdated> {
 
     private final PostIndexService postIndexService;
+    private final DirectoryService directoryService;
 
     public UserProfileUpdatedConsumer(
             PostIndexService postIndexService,
+            DirectoryService directoryService,
             ObjectMapper json,
             @Value("${kuaikan.mq.namesrv-addr:127.0.0.1:9876}") String namesrvAddr,
             @Value("${kuaikan.search.user-updated-consumer-group}") String consumerGroup) {
         super("search-user-updated", namesrvAddr, consumerGroup,
                 Topics.USER_PROFILE_UPDATED, UserProfileUpdated.class, json);
         this.postIndexService = postIndexService;
+        this.directoryService = directoryService;
     }
 
     @Override
     protected void handle(UserProfileUpdated event) {
+        if (event.userId() != null) {
+            try {
+                directoryService.evictNickname(Long.valueOf(event.userId()));
+            } catch (NumberFormatException ignored) {
+                // ignore
+            }
+        }
         postIndexService.updateAuthorNickname(event.userId(), event.nickname());
     }
 }

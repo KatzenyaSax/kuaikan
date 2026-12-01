@@ -142,6 +142,9 @@ public interface CommentMapper extends BaseMapper<Comment> {
     List<PostCommentCount> recentCommentCounts(@Param("postIds") List<Long> postIds,
                                                @Param("since") LocalDateTime since);
 
+    @Select("SELECT post_id FROM t_comment WHERE id = #{id}")
+    Long selectPostIdById(@Param("id") Long id);
+
     /** 计数载体。字段名与 SQL 别名一致 */
     record PostCommentCount(Long postId, long cnt) {
     }

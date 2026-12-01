@@ -1,6 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
-import { AnimatePresence, motion } from 'framer-motion'
 import {
   Activity,
   Bell,
@@ -17,24 +16,32 @@ import {
   Users,
 } from 'lucide-react'
 import { useAiStore } from '@/features/ai/ai-store'
-
-const CopilotDrawer = lazy(() =>
-  import('@/features/ai/copilot-drawer').then((m) => ({ default: m.CopilotDrawer })),
-)
 import { useSession } from '@/features/auth/session'
 import { useMyCommunities, useCommunityList } from '@/features/community/api'
 import { useMessageStream, useUnread } from '@/features/notification/api'
 import type { LiveSseEvent, MessageType } from '@/features/notification/api'
-import { LiveMessageToast, MessageDrawer } from '@/features/notification/message-drawer'
-import { CommandPalette } from '@/features/search/command-palette'
+import { LiveMessageToast } from '@/features/notification/live-toast'
 import { TopbarSearch } from '@/features/search/topbar-search'
 import { getCommunityChroma } from '@/shared/theme/community-chroma'
 import { useTheme } from '@/shared/theme/theme-store'
-import { ThemeStudioSheet } from '@/shared/theme/theme-studio'
 import { AuroraBackdrop } from '@/shared/ui/aurora-backdrop'
 import { Avatar } from '@/shared/ui/avatar'
 import { BrandMark } from '@/shared/ui/brand-mark'
+import { Skeleton } from '@/shared/ui/skeleton'
 import { cn } from '@/shared/lib/cn'
+
+const CopilotDrawer = lazy(() =>
+  import('@/features/ai/copilot-drawer').then((m) => ({ default: m.CopilotDrawer })),
+)
+const MessageDrawer = lazy(() =>
+  import('@/features/notification/message-drawer').then((m) => ({ default: m.MessageDrawer })),
+)
+const CommandPalette = lazy(() =>
+  import('@/features/search/command-palette').then((m) => ({ default: m.CommandPalette })),
+)
+const ThemeStudioSheet = lazy(() =>
+  import('@/shared/theme/theme-studio').then((m) => ({ default: m.ThemeStudioSheet })),
+)
 
 const PRIMARY_NAV = [
   { to: '/', label: '发现画廊', icon: Compass, end: true },
@@ -181,10 +188,8 @@ export function RootLayout() {
                   {({ isActive }) => (
                     <>
                       {isActive && (
-                        <motion.span
-                          layoutId="desktop-rail-pill"
-                          transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-                          className="absolute inset-0 -z-10 rounded-2xl shadow-lg"
+                        <span
+                          className="animate-kk-fade-in absolute inset-0 -z-10 rounded-2xl shadow-lg"
                           style={{
                             background: 'var(--accent-gradient)',
                             boxShadow: '0 8px 22px -6px rgba(var(--accent-rgb), 0.55)',
@@ -271,22 +276,13 @@ export function RootLayout() {
               className="flex w-full cursor-pointer items-center justify-between rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-3 py-2 text-xs font-medium text-secondary-foreground transition-all hover:border-[rgba(var(--accent-rgb),0.45)] hover:text-foreground"
             >
               <span className="inline-flex items-center gap-2">
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.span
-                    key={mode}
-                    initial={{ rotate: -60, opacity: 0, scale: 0.7 }}
-                    animate={{ rotate: 0, opacity: 1, scale: 1 }}
-                    exit={{ rotate: 60, opacity: 0, scale: 0.7 }}
-                    transition={{ duration: 0.2 }}
-                    className="inline-flex"
-                  >
-                    {mode === 'dark' ? (
-                      <Moon className="h-3.5 w-3.5 text-primary" />
-                    ) : (
-                      <Sun className="h-3.5 w-3.5 text-warning" />
-                    )}
-                  </motion.span>
-                </AnimatePresence>
+                <span className="inline-flex">
+                  {mode === 'dark' ? (
+                    <Moon className="h-3.5 w-3.5 text-primary" />
+                  ) : (
+                    <Sun className="h-3.5 w-3.5 text-warning" />
+                  )}
+                </span>
                 <span>{mode === 'dark' ? '深色模式' : '亮色模式'}</span>
               </span>
               <span className="text-[10px] text-muted-foreground">切换</span>
@@ -388,7 +384,9 @@ export function RootLayout() {
                 {mode === 'dark' ? <Moon className="h-4 w-4 text-primary" /> : <Sun className="h-4 w-4 text-warning" />}
               </button>
 
-              {isAuth && user ? (
+              {status === 'unknown' ? (
+                <Skeleton className="h-9 w-16 rounded-xl" />
+              ) : isAuth && user ? (
                 <>
                   {/* 实时消息铃铛 */}
                   <button
@@ -489,10 +487,8 @@ export function RootLayout() {
               {({ isActive }) => (
                 <>
                   {isActive && (
-                    <motion.span
-                      layoutId="mobile-dock-pill"
-                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                      className="absolute inset-0 -z-10 rounded-2xl shadow-md"
+                    <span
+                      className="animate-kk-fade-in absolute inset-0 -z-10 rounded-2xl shadow-md"
                       style={{
                         background: 'var(--accent-gradient)',
                       }}
@@ -508,21 +504,27 @@ export function RootLayout() {
       </nav>
 
       {/* 实时消息抽屉 + 右上角流光 Toast + ⌘K 命令面板 + 配色风格工作室 */}
-      <MessageDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        initialTab={drawerTab}
-        sseConnected={sseConnected}
-      />
-      <LiveMessageToast
-        event={liveToast}
-        onDismiss={() => setLiveToast(null)}
-        onOpenDrawer={(tab) => {
-          useAiStore.getState().closeDrawer()
-          setDrawerTab(tab)
-          setDrawerOpen(true)
-        }}
-      />
+      {drawerOpen && (
+        <Suspense fallback={null}>
+          <MessageDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            initialTab={drawerTab}
+            sseConnected={sseConnected}
+          />
+        </Suspense>
+      )}
+      {liveToast && (
+        <LiveMessageToast
+          event={liveToast}
+          onDismiss={() => setLiveToast(null)}
+          onOpenDrawer={(tab) => {
+            useAiStore.getState().closeDrawer()
+            setDrawerTab(tab)
+            setDrawerOpen(true)
+          }}
+        />
+      )}
       {copilotMounted && (
         <Suspense fallback={null}>
           <CopilotDrawer
@@ -531,8 +533,16 @@ export function RootLayout() {
           />
         </Suspense>
       )}
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-      <ThemeStudioSheet open={themeOpen} onClose={() => setThemeOpen(false)} />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+        </Suspense>
+      )}
+      {themeOpen && (
+        <Suspense fallback={null}>
+          <ThemeStudioSheet open={themeOpen} onClose={() => setThemeOpen(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

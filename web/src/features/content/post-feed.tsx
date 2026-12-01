@@ -1,8 +1,9 @@
+import { useMemo } from 'react'
 import { Link } from 'react-router'
-import { motion } from 'framer-motion'
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, Clock } from 'lucide-react'
-import { pickAuthor, useUserSummaries } from '@/features/content/api'
-import type { PostSummary } from '@/features/content/api'
+import { prefetchPostDetail, useUserSummaries } from '@/features/content/api'
+import type { PostSummary, UserSummary } from '@/features/content/api'
 import { useCommunityList } from '@/features/community/api'
 import { getCommunityChroma } from '@/shared/theme/community-chroma'
 import { Avatar } from '@/shared/ui/avatar'
@@ -18,6 +19,7 @@ export function PostFeed({
   emptyDescription = '这里还没有人发帖，去感兴趣的社群开启第一场讨论吧。',
   testId = 'post-feed',
   showCommunity = true,
+  knownAuthors,
 }: {
   posts: PostSummary[]
   isPending?: boolean
@@ -25,17 +27,41 @@ export function PostFeed({
   emptyDescription?: string
   testId?: string
   showCommunity?: boolean
+  knownAuthors?: ReadonlyArray<UserSummary> | undefined
 }) {
-  const authorIds = posts.map((p) => p.authorId)
-  const { data: users, isPending: usersPending } = useUserSummaries(authorIds)
+  const queryClient = useQueryClient()
+  const knownById = useMemo(() => {
+    const map = new Map<string, UserSummary>()
+    for (const u of knownAuthors ?? []) {
+      if (u.userId) map.set(u.userId, u)
+    }
+    return map
+  }, [knownAuthors])
+
+  const missingAuthorIds = useMemo(
+    () => posts.map((p) => p.authorId).filter((id): id is string => Boolean(id && !knownById.has(id))),
+    [posts, knownById],
+  )
+  const { data: fetchedUsers, isPending: usersPending } = useUserSummaries(missingAuthorIds)
   const { data: communitiesPage } = useCommunityList(null)
 
-  const communityById = new Map<string, { name: string; avatarUrl?: string | null | undefined }>()
-  for (const c of communitiesPage?.items ?? []) {
-    if (c.id && c.name) {
-      communityById.set(c.id, { name: c.name, avatarUrl: c.avatarUrl })
+  const userById = useMemo(() => {
+    const map = new Map(knownById)
+    for (const u of fetchedUsers ?? []) {
+      if (u.userId) map.set(u.userId, u)
     }
-  }
+    return map
+  }, [knownById, fetchedUsers])
+
+  const communityById = useMemo(() => {
+    const map = new Map<string, { name: string; avatarUrl?: string | null | undefined }>()
+    for (const c of communitiesPage?.items ?? []) {
+      if (c.id && c.name) {
+        map.set(c.id, { name: c.name, avatarUrl: c.avatarUrl })
+      }
+    }
+    return map
+  }, [communitiesPage])
 
   if (isPending) {
     return (
@@ -51,11 +77,13 @@ export function PostFeed({
     return <Empty title={emptyTitle} description={emptyDescription} testId={testId} />
   }
 
+  const waitingMissing = missingAuthorIds.length > 0 && usersPending
+
   return (
     <div data-testid={testId} className="space-y-3">
-      {posts.map((post, idx) => {
-        const author = pickAuthor(users, post.authorId)
-        const authorName = author?.nickname ?? (usersPending ? '…' : '已注销用户')
+      {posts.map((post) => {
+        const author = post.authorId ? userById.get(post.authorId) : undefined
+        const authorName = author?.nickname ?? (waitingMissing ? '…' : '已注销用户')
         const comm = post.communityId ? communityById.get(post.communityId) : undefined
         const commName = comm?.name
         const chroma = getCommunityChroma(commName ?? post.communityId)
@@ -107,20 +135,19 @@ export function PostFeed({
         )
 
         return (
-          <motion.div
-            key={post.id}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.25, delay: Math.min(idx * 0.035, 0.28) }}
-          >
+          <div key={post.id} className="animate-kk-fade-in">
             {href ? (
-              <Link to={href} className="block">
+              <Link
+                to={href}
+                onMouseEnter={() => prefetchPostDetail(queryClient, post.id)}
+                className="block"
+              >
                 {inner}
               </Link>
             ) : (
               inner
             )}
-          </motion.div>
+          </div>
         )
       })}
     </div>

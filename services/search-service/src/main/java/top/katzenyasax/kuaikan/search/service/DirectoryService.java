@@ -14,6 +14,7 @@ import top.katzenyasax.kuaikan.search.feign.dto.CommunityNameView;
 import top.katzenyasax.kuaikan.search.feign.dto.CommunityRefView;
 import top.katzenyasax.kuaikan.search.feign.dto.InternalUserView;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -71,10 +72,23 @@ public class DirectoryService {
             .maximumSize(2000)
             .build();
 
+    /** 作者昵称缓存：MQ 改昵称事件抵达时主动失效 */
+    private final Cache<Long, String> nicknameCache = Caffeine.newBuilder()
+            .maximumSize(5000)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+
     public DirectoryService(UserDirectoryClient userDirectoryClient,
                             CommunityDirectoryClient communityDirectoryClient) {
         this.userDirectoryClient = userDirectoryClient;
         this.communityDirectoryClient = communityDirectoryClient;
+    }
+
+    /** 收到用户改昵称事件时同步失效本地缓存 */
+    public void evictNickname(Long userId) {
+        if (userId != null) {
+            nicknameCache.invalidate(userId);
+        }
     }
 
     /**
@@ -86,6 +100,10 @@ public class DirectoryService {
         if (authorId == null) {
             return DELETED_NICKNAME;
         }
+        String cached = nicknameCache.getIfPresent(authorId);
+        if (cached != null) {
+            return cached;
+        }
         return nicknames(List.of(authorId)).getOrDefault(authorId, DELETED_NICKNAME);
     }
 
@@ -93,7 +111,16 @@ public class DirectoryService {
     public Map<Long, String> nicknames(Collection<Long> authorIds) {
         Set<Long> ids = distinct(authorIds);
         Map<Long, String> out = new HashMap<>(ids.size() * 2);
-        for (List<Long> chunk : chunks(ids)) {
+        List<Long> missing = new ArrayList<>();
+        for (Long id : ids) {
+            String cached = nicknameCache.getIfPresent(id);
+            if (cached != null) {
+                out.put(id, cached);
+            } else {
+                missing.add(id);
+            }
+        }
+        for (List<Long> chunk : chunks(missing)) {
             List<String> raw = new ArrayList<>(chunk.size());
             for (Long id : chunk) {
                 raw.add(String.valueOf(id));
@@ -108,7 +135,9 @@ public class DirectoryService {
                 }
             }
             for (Long id : chunk) {
-                out.put(id, found.getOrDefault(id, DELETED_NICKNAME));
+                String nick = found.getOrDefault(id, DELETED_NICKNAME);
+                nicknameCache.put(id, nick);
+                out.put(id, nick);
             }
         }
         return out;

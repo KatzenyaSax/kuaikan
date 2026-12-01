@@ -1,3 +1,5 @@
+import { memo } from 'react'
+
 const OPEN = '\uE000'
 const CLOSE = '\uE001'
 
@@ -7,7 +9,7 @@ const MARK_CLASS =
 /**
  * 安全高亮渲染器：按后端 `\uE000...\uE001` 切片为纯 React 节点，绝不使用 dangerouslySetInnerHTML。
  */
-export function HighlightedText({
+export const HighlightedText = memo(function HighlightedText({
   text,
   className,
   stripMarkdown = false,
@@ -42,7 +44,7 @@ export function HighlightedText({
   }
 
   return <span className={className}>{nodes}</span>
-}
+})
 
 function strip(s: string): string {
   return s.replace(/[\uE000\uE001]/g, '')

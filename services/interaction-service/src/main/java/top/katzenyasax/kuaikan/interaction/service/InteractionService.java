@@ -1,11 +1,11 @@
 package top.katzenyasax.kuaikan.interaction.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.api.Result;
@@ -28,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,29 +36,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/**
- * 点赞 / 收藏。
- *
- * <b>接口语义是"设为某状态"，不是"翻转"</b>：
- *   {@code POST /likes}    = 设为已赞
- *   {@code DELETE /likes}  = 设为未赞
- *
- * 这个选择决定了一切：重复 POST 是幂等的，因为 INSERT IGNORE 返回 0，
- * 于是**不产生第二个事件**；DELETE 本来就没有的行也是幂等的，不发事件。
- * 如果做成"翻转"，服务端就得先查再写，那是竞态，而且用户双击会变成一赞一取消。
- *
- * 写路径只做两件事：写事实 + 写 outbox，**同一个本地事务**。
- * 发 MQ 由 OutboxRelay 轮询负责 —— 事务提交 = 事件一定被记住。
- */
 @Service
 public class InteractionService {
 
     private static final Logger log = LoggerFactory.getLogger(InteractionService.class);
 
-    /**
-     * 「我的收藏」的游标标记。**与任何其他列表都不同**：
-     * 拿别的列表的游标喂给这里会明确报 40010，而不是静默按错误含义解释出歪数据。
-     */
     private static final String SORT_MY_FAVORITES = "my-favorites";
 
     private static final int DEFAULT_LIMIT = 20;
@@ -67,21 +50,22 @@ public class InteractionService {
     private final OutboxMapper outboxMapper;
     private final ContentTargetClient targetClient;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate tx;
 
     public InteractionService(InteractionMapper interactionMapper,
                               OutboxMapper outboxMapper,
                               ContentTargetClient targetClient,
-                              ObjectMapper objectMapper) {
+                              ObjectMapper objectMapper,
+                              TransactionTemplate tx) {
         this.interactionMapper = interactionMapper;
         this.outboxMapper = outboxMapper;
         this.targetClient = targetClient;
         this.objectMapper = objectMapper;
+        this.tx = tx;
     }
 
-    /** 设为已赞 / 已收藏。幂等：本来就是则不发事件 */
-    @Transactional
+    /** 设为已赞 / 已收藏：远程校验目标在事务外，本地写事实 + outbox 包在短事务内 */
     public void add(Long userId, int kind, int targetType, Long targetId) {
-        // 先做本地规则校验，再发跨服务调用 —— 参数本身就错的时候没必要问下游
         if (kind == Interaction.KIND_FAVORITE && targetType != Interaction.TARGET_POST) {
             throw new BizException(CommonErrorCode.PARAM_INVALID, "只能收藏帖子");
         }
@@ -94,11 +78,12 @@ public class InteractionService {
         row.setTargetId(targetId);
         row.setCreatedAt(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
 
-        if (interactionMapper.insertIgnore(row) == 1) {
-            enqueue(InteractionChange.Change.ADDED, kind, targetType, targetId, userId, target.ownerId());
-            log.info("新增互动 kind={} target={}:{} userId={}", kind, targetType, targetId, userId);
-        }
-        // affectedRows == 0 表示本来就存在：幂等返回，且**不产生事件**
+        tx.executeWithoutResult(status -> {
+            if (interactionMapper.insertIgnore(row) == 1) {
+                enqueue(InteractionChange.Change.ADDED, kind, targetType, targetId, userId, target.ownerId());
+                log.info("新增互动 kind={} target={}:{} userId={}", kind, targetType, targetId, userId);
+            }
+        });
     }
 
     /**
@@ -135,17 +120,10 @@ public class InteractionService {
 
     /** (目标类型, 目标 id) 的组合，仅本类内部使用 */
     private record TargetKey(int type, long id) {
-        String token() {
-            return type + ":" + id;
-        }
     }
 
     /**
-     * 批量查"我对这些目标是什么状态"。
-     *
-     * 一屏帖子 + 评论可能有几十个目标。**全程只查两次**（like 一次、favorite 一次），
-     * 而不是每个目标查两次 —— 后者在 50 个目标时就是 100 次往返。
-     * 唯一键 {@code (user_id, kind, target_type, target_id)} 正好覆盖这个查询。
+     * 批量查"我对这些目标是什么状态"（按目标类型拆分，走 uk_user_kind_target 覆盖索引）。
      */
     public List<InteractionState> states(Long userId, List<String> targets) {
         if (targets.isEmpty()) {
@@ -156,112 +134,122 @@ public class InteractionService {
             throw new BizException(CommonErrorCode.PARAM_INVALID, "单次最多查询 " + max + " 个目标");
         }
 
-        // LinkedHashSet：去重且保序，返回顺序与请求一致
-        Set<TargetKey> keys = new LinkedHashSet<>();
+        Set<TargetKey> keys = new LinkedHashSet<>(targets.size());
+        Set<Long> postIds = new LinkedHashSet<>();
+        Set<Long> commentIds = new LinkedHashSet<>();
         for (String raw : targets) {
-            String[] parts = raw.split(":");
-            if (parts.length != 2) {
-                throw new BizException(CommonErrorCode.PARAM_INVALID, "targets 格式应为 post:1,comment:2");
+            TargetKey k = parseTargetKey(raw);
+            if (keys.add(k)) {
+                if (k.type() == Interaction.TARGET_POST) {
+                    postIds.add(k.id());
+                } else {
+                    commentIds.add(k.id());
+                }
             }
-            int type = switch (parts[0]) {
-                case "post" -> Interaction.TARGET_POST;
-                case "comment" -> Interaction.TARGET_COMMENT;
-                default -> throw new BizException(CommonErrorCode.PARAM_INVALID, "未知的目标类型");
-            };
-            long id;
-            try {
-                id = Long.parseLong(parts[1]);
-            } catch (NumberFormatException e) {
-                throw new BizException(CommonErrorCode.PARAM_INVALID, "目标 id 必须是数字");
-            }
-            keys.add(new TargetKey(type, id));
         }
 
-        Set<String> liked = queryTokens(userId, Interaction.KIND_LIKE, keys);
-        Set<String> favorited = queryTokens(userId, Interaction.KIND_FAVORITE, keys);
+        Set<Long> postLiked = new HashSet<>();
+        Set<Long> postFavorited = new HashSet<>();
+        if (!postIds.isEmpty()) {
+            for (InteractionMapper.UserTargetKind row :
+                    interactionMapper.selectUserPostStates(userId, new ArrayList<>(postIds))) {
+                if (row.kind() == Interaction.KIND_LIKE) {
+                    postLiked.add(row.targetId());
+                } else if (row.kind() == Interaction.KIND_FAVORITE) {
+                    postFavorited.add(row.targetId());
+                }
+            }
+        }
+
+        Set<Long> commentLiked = commentIds.isEmpty()
+                ? Set.of()
+                : new HashSet<>(interactionMapper.selectUserCommentLikes(userId, new ArrayList<>(commentIds)));
 
         List<InteractionState> out = new ArrayList<>(keys.size());
         for (TargetKey k : keys) {
-            out.add(new InteractionState(
-                    k.type() == Interaction.TARGET_POST ? "post" : "comment",
-                    k.id(),
-                    liked.contains(k.token()),
-                    favorited.contains(k.token())));
+            if (k.type() == Interaction.TARGET_POST) {
+                out.add(new InteractionState("post", k.id(),
+                        postLiked.contains(k.id()), postFavorited.contains(k.id())));
+            } else {
+                out.add(new InteractionState("comment", k.id(),
+                        commentLiked.contains(k.id()), false));
+            }
         }
         return out;
     }
 
     /**
-     * 这些目标的**事实计数**。给 content 的对账任务用。
-     *
-     * **必须对没有互动的目标也返回 0**：只返回有互动的目标（GROUP BY 的自然行为）
-     * 会让"计数应该归零"的目标永远修不回来——那正是对账最需要修的情况
-     * （点赞全取消后计数卡在旧值）。
+     * 这些目标的事实计数（走 idx_kind_target 覆盖索引 GROUP BY，无全表扫描/全行加载）。
      */
     public List<TargetCount> counts(List<String> targets) {
         if (targets.isEmpty()) {
             return List.of();
         }
-        // 200 而不是更大：这批 id 走的是 GET 的 query string，
-        // 一个雪花 id 的 token 约 24 字节（`post:2120789385803038721`）。
-        //
-        // 实测边界（Tomcat 默认 header 上限 8KB，实际从 ~7KB 起就拒）：
-        //   200 个 → 4.8KB，200 OK
-        //   250 个 → 6.0KB，到这里还是本方法的 40010
-        //   300 个 → 7.2KB，**Tomcat 直接 400，请求到不了这里**
-        //
-        // 也就是说这个守卫只覆盖 201~约 290。再往上要靠调用方自律
-        // （content 的 BATCH 就是 200）。真要放大批量，得先把这里改成 POST + body。
         if (targets.size() > 200) {
             throw new BizException(CommonErrorCode.PARAM_INVALID, "单次最多查询 200 个目标");
         }
 
-        Map<String, long[]> acc = new LinkedHashMap<>(); // token -> [like, favorite]
-        Set<Long> ids = new LinkedHashSet<>();
+        Map<TargetKey, long[]> acc = new LinkedHashMap<>(targets.size());
+        Set<Long> postIds = new LinkedHashSet<>();
+        Set<Long> commentIds = new LinkedHashSet<>();
         for (String raw : targets) {
-            String[] parts = raw.split(":");
-            if (parts.length != 2) {
-                throw new BizException(CommonErrorCode.PARAM_INVALID, "targets 格式应为 post:1,comment:2");
+            TargetKey k = parseTargetKey(raw);
+            acc.putIfAbsent(k, new long[]{0, 0});
+            if (k.type() == Interaction.TARGET_POST) {
+                postIds.add(k.id());
+            } else {
+                commentIds.add(k.id());
             }
-            int type = switch (parts[0]) {
-                case "post" -> Interaction.TARGET_POST;
-                case "comment" -> Interaction.TARGET_COMMENT;
-                default -> throw new BizException(CommonErrorCode.PARAM_INVALID, "未知的目标类型");
-            };
-            long id;
-            try {
-                id = Long.parseLong(parts[1]);
-            } catch (NumberFormatException e) {
-                throw new BizException(CommonErrorCode.PARAM_INVALID, "目标 id 必须是数字");
-            }
-            // 先给每个目标放一个 0，保证"没有互动"也能被显式回答
-            acc.putIfAbsent(type + ":" + id, new long[]{0, 0});
-            ids.add(id);
         }
 
-        if (!ids.isEmpty()) {
-            List<Interaction> rows = interactionMapper.selectList(
-                    new LambdaQueryWrapper<Interaction>().in(Interaction::getTargetId, ids));
-            for (Interaction row : rows) {
-                long[] slot = acc.get(row.getTargetType() + ":" + row.getTargetId());
-                if (slot == null) {
-                    continue;
+        if (!postIds.isEmpty()) {
+            for (InteractionMapper.KindTargetCount row :
+                    interactionMapper.countByTargetType(Interaction.TARGET_POST, new ArrayList<>(postIds))) {
+                long[] slot = acc.get(new TargetKey(Interaction.TARGET_POST, row.targetId()));
+                if (slot != null) {
+                    if (row.kind() == Interaction.KIND_LIKE) {
+                        slot[0] = row.cnt();
+                    } else if (row.kind() == Interaction.KIND_FAVORITE) {
+                        slot[1] = row.cnt();
+                    }
                 }
-                if (row.getKind() == Interaction.KIND_LIKE) {
-                    slot[0]++;
-                } else if (row.getKind() == Interaction.KIND_FAVORITE) {
-                    slot[1]++;
+            }
+        }
+        if (!commentIds.isEmpty()) {
+            for (InteractionMapper.KindTargetCount row :
+                    interactionMapper.countByTargetType(Interaction.TARGET_COMMENT, new ArrayList<>(commentIds))) {
+                long[] slot = acc.get(new TargetKey(Interaction.TARGET_COMMENT, row.targetId()));
+                if (slot != null && row.kind() == Interaction.KIND_LIKE) {
+                    slot[0] = row.cnt();
                 }
             }
         }
 
         List<TargetCount> out = new ArrayList<>(acc.size());
-        acc.forEach((token, v) -> {
-            String[] parts = token.split(":");
-            out.add(new TargetCount(parts[0].equals("1") ? "post" : "comment",
-                    Long.parseLong(parts[1]), v[0], v[1]));
-        });
+        acc.forEach((k, v) -> out.add(new TargetCount(
+                k.type() == Interaction.TARGET_POST ? "post" : "comment",
+                k.id(), v[0], v[1])));
         return out;
+    }
+
+    private static TargetKey parseTargetKey(String raw) {
+        int colon = raw.indexOf(':');
+        if (colon <= 0 || colon == raw.length() - 1 || raw.indexOf(':', colon + 1) >= 0) {
+            throw new BizException(CommonErrorCode.PARAM_INVALID, "targets 格式应为 post:1,comment:2");
+        }
+        String typeStr = raw.substring(0, colon);
+        int type = switch (typeStr) {
+            case "post" -> Interaction.TARGET_POST;
+            case "comment" -> Interaction.TARGET_COMMENT;
+            default -> throw new BizException(CommonErrorCode.PARAM_INVALID, "未知的目标类型");
+        };
+        long id;
+        try {
+            id = Long.parseLong(raw.substring(colon + 1));
+        } catch (NumberFormatException e) {
+            throw new BizException(CommonErrorCode.PARAM_INVALID, "目标 id 必须是数字");
+        }
+        return new TargetKey(type, id);
     }
 
     /**
@@ -308,24 +296,6 @@ public class InteractionService {
             return DEFAULT_LIMIT;
         }
         return Math.min(limit, MAX_LIMIT);
-    }
-
-    /** 一次查出该用户对这些目标里哪些有某种互动 */
-    private Set<String> queryTokens(Long userId, int kind, Set<TargetKey> keys) {
-        Set<Long> ids = new LinkedHashSet<>();
-        for (TargetKey k : keys) {
-            ids.add(k.id());
-        }
-        List<Interaction> rows = interactionMapper.selectList(
-                new LambdaQueryWrapper<Interaction>()
-                        .eq(Interaction::getUserId, userId)
-                        .eq(Interaction::getKind, kind)
-                        .in(Interaction::getTargetId, ids));
-        Set<String> tokens = new LinkedHashSet<>();
-        for (Interaction row : rows) {
-            tokens.add(row.getTargetType() + ":" + row.getTargetId());
-        }
-        return tokens;
     }
 
     // ---------------------------------------------------------------- 内部

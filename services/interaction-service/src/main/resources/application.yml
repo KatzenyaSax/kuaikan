@@ -5,8 +5,18 @@ server:
 spring:
   application:
     name: interaction-service
+  threads:
+    virtual:
+      enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 4
 
   cloud:
+    loadbalancer:
+      cache:
+        ttl: 15s
     nacos:
       discovery:
         server-addr: ${NACOS_ADDR:127.0.0.1:8848}
@@ -15,6 +25,11 @@ spring:
         metadata:
           version: ${APP_VERSION:dev}
     openfeign:
+      httpclient:
+        hc5:
+          enabled: true
+          max-connections: 200
+          max-connections-per-route: 50
       client:
         config:
           default:
@@ -25,13 +40,15 @@ spring:
 
   datasource:
     # 只连自己的 schema。u_interaction 只有 kuaikan_interaction.* 的权限（ADR 0006）
-    url: jdbc:mysql://${MYSQL_HOST:mysql}:${MYSQL_PORT:3306}/kuaikan_interaction?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://${MYSQL_HOST:mysql}:${MYSQL_PORT:3306}/kuaikan_interaction?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&useLocalSessionState=true&cacheResultSetMetadata=true&cacheServerConfiguration=true&elideSetAutoCommits=true&maintainTimeStats=false
     username: ${MYSQL_USER:u_interaction}
     password: ${MYSQL_PASSWORD:}
     hikari:
-      maximum-pool-size: 10
-      minimum-idle: 2
+      maximum-pool-size: 20
+      minimum-idle: 4
       connection-timeout: 3000
+      max-lifetime: 1800000
+      keepalive-time: 300000
 
   flyway:
     enabled: true

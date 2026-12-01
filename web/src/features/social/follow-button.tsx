@@ -1,5 +1,4 @@
 import { useNavigate } from 'react-router'
-import { motion } from 'framer-motion'
 import { ArrowLeftRight, Check, UserPlus } from 'lucide-react'
 import { useSession } from '@/features/auth/session'
 import { useFollowUser, useUnfollowUser } from '@/features/social/api'
@@ -46,15 +45,14 @@ export function FollowButton({
   }
 
   return (
-    <motion.button
-      whileTap={{ scale: 0.94 }}
+    <button
       type="button"
       disabled={busy}
       data-testid={testId}
       data-following={String(following)}
       onClick={handleClick}
       className={cn(
-        'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl font-semibold transition-all duration-200 select-none disabled:opacity-50',
+        'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl font-semibold transition-all duration-200 select-none active:scale-95 disabled:opacity-50',
         size === 'sm' ? 'h-8 px-3 text-xs' : 'h-9 px-4 text-sm',
         following
           ? 'border border-[var(--border-glass-strong)] bg-[var(--bg-surface)] text-secondary-foreground hover:border-danger/45 hover:bg-[var(--color-danger-soft)] hover:text-danger'
@@ -78,6 +76,6 @@ export function FollowButton({
           <span>关注</span>
         </>
       )}
-    </motion.button>
+    </button>
   )
 }

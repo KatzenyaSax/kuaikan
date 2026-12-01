@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query'
+import { ApiError } from '@/shared/api/api-error'
 
 /**
  * 数据分层纪律（违反即返工）：
@@ -15,7 +16,12 @@ export const queryClient = new QueryClient({
     queries: {
       // 计数类数据允许滞后（architecture §10 不变量 5），但 UI 侧不重复请求
       staleTime: 30_000,
-      retry: 1,
+      retry: (failureCount, error) => {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+          return false
+        }
+        return failureCount < 1
+      },
       refetchOnWindowFocus: false,
     },
     mutations: {

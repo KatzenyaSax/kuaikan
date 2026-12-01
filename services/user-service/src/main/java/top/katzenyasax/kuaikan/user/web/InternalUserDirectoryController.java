@@ -12,6 +12,7 @@ import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 import top.katzenyasax.kuaikan.user.domain.User;
 import top.katzenyasax.kuaikan.user.mapper.UserMapper;
+import top.katzenyasax.kuaikan.user.service.UserSummaryCache;
 import top.katzenyasax.kuaikan.user.web.dto.BatchUsersRequest;
 import top.katzenyasax.kuaikan.user.web.dto.InternalUserView;
 import top.katzenyasax.kuaikan.user.web.dto.UserSummary;
@@ -47,9 +48,11 @@ public class InternalUserDirectoryController {
     private static final int MAX_BATCH_IDS = 200;
 
     private final UserMapper userMapper;
+    private final UserSummaryCache userSummaryCache;
 
-    public InternalUserDirectoryController(UserMapper userMapper) {
+    public InternalUserDirectoryController(UserMapper userMapper, UserSummaryCache userSummaryCache) {
         this.userMapper = userMapper;
+        this.userSummaryCache = userSummaryCache;
     }
 
     /**
@@ -96,13 +99,10 @@ public class InternalUserDirectoryController {
         if (ids.isEmpty()) {
             return Result.ok(List.of());
         }
-        List<User> users = userMapper.selectByIds(ids);
-        List<InternalUserView> out = new ArrayList<>(users.size());
-        for (User user : users) {
-            // 已删除的账号不返回，让调用方降级成「已注销用户」
-            if (user.getDeletedAt() == null) {
-                out.add(InternalUserView.of(user));
-            }
+        List<UserSummary> summaries = userSummaryCache.getBatch(ids);
+        List<InternalUserView> out = new ArrayList<>(summaries.size());
+        for (UserSummary summary : summaries) {
+            out.add(new InternalUserView(summary.userId(), summary.nickname()));
         }
         return Result.ok(out);
     }

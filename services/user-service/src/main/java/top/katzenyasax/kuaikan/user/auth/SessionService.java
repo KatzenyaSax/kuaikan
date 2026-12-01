@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.katzenyasax.kuaikan.user.domain.RefreshToken;
@@ -14,15 +16,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/**
- * 会话：access 白名单（Redis）+ refresh 家族（MySQL）。
- *
- * 为什么 access 白名单在 Redis：它是**每请求热路径**，且"立刻失效"依赖它（P1.3 网关查它）。
- * 为什么 refresh 在 MySQL：见 docs/design/p1-storage.md —— 要能分页、能审计、低频。
- */
 @Service
 public class SessionService {
 
@@ -30,6 +27,23 @@ public class SessionService {
 
     /** 重放检测的宽限期：多标签页同时刷新不算攻击 */
     private static final Duration REPLAY_GRACE = Duration.ofSeconds(30);
+
+    private static final DefaultRedisScript<Long> REGISTER_ACCESS_SCRIPT = new DefaultRedisScript<>("""
+            redis.call('SETEX', KEYS[1], tonumber(ARGV[3]), ARGV[1])
+            redis.call('ZADD', KEYS[2], tonumber(ARGV[5]), ARGV[2])
+            redis.call('ZREMRANGEBYSCORE', KEYS[2], 0, tonumber(ARGV[4]))
+            redis.call('EXPIRE', KEYS[2], tonumber(ARGV[3]))
+            return 1
+            """, Long.class);
+
+    private static final DefaultRedisScript<Long> REVOKE_ACCESS_SCRIPT = new DefaultRedisScript<>("""
+            local uid = redis.call('GET', KEYS[1])
+            redis.call('DEL', KEYS[1])
+            if uid then
+              redis.call('ZREM', ARGV[2] .. uid .. ARGV[3], ARGV[1])
+            end
+            return 1
+            """, Long.class);
 
     private final StringRedisTemplate redis;
     private final RefreshTokenMapper refreshTokenMapper;
@@ -42,33 +56,30 @@ public class SessionService {
     // ---------------- access 白名单 ----------------
 
     /**
-     * 登录/刷新后登记 access jti。
-     *
-     * 同时维护两处：
-     *   auth:session:{jti}      → 网关每请求查它（正向：知道 jti 问是否有效）
-     *   auth:user:{id}:access   → 踢下线时批量找（反向：知道 userId 找他所有 jti）
-     *
-     * 集合成员按 score（过期时间戳）在每次写入时顺手清理，因此规模被限制在
-     * "最近 2 小时内签发的 access 数量"，不会随用户长期活跃无限增长。
+     * 登录/刷新后登记 access jti（单次 Redis Lua RTT）。
      */
     public void registerAccess(Long userId, String jti, Duration ttl) {
-        redis.opsForValue().set(AuthKeys.session(jti), String.valueOf(userId), ttl);
-
-        String zsetKey = AuthKeys.userAccessJtis(userId);
-        double expireAt = System.currentTimeMillis() / 1000.0 + ttl.toSeconds();
-        redis.opsForZSet().add(zsetKey, jti, expireAt);
-        pruneExpiredJtis(zsetKey);
-        // key 的 TTL 与 access 一致即可：成员不可能活过它，最坏情况是 key 自然消失
-        redis.expire(zsetKey, ttl);
+        long ttlSec = ttl.toSeconds();
+        double nowSec = System.currentTimeMillis() / 1000.0;
+        double expireAt = nowSec + ttlSec;
+        redis.execute(
+                REGISTER_ACCESS_SCRIPT,
+                List.of(AuthKeys.session(jti), AuthKeys.userAccessJtis(userId)),
+                String.valueOf(userId),
+                jti,
+                String.valueOf(ttlSec),
+                String.valueOf(nowSec),
+                String.valueOf(expireAt));
     }
 
-    /** 只访问而不签发时（如登出）也要能清掉自己那一条 */
+    /** 只访问而不签发时（如登出）也要能清掉自己那一条（单次 Redis Lua RTT） */
     public void revokeAccess(String jti) {
-        String userId = redis.opsForValue().get(AuthKeys.session(jti));
-        redis.delete(AuthKeys.session(jti));
-        if (userId != null) {
-            redis.opsForZSet().remove(AuthKeys.userAccessJtis(Long.valueOf(userId)), jti);
-        }
+        redis.execute(
+                REVOKE_ACCESS_SCRIPT,
+                List.of(AuthKeys.session(jti)),
+                jti,
+                "auth:user:",
+                ":access");
     }
 
     /** 剔除 score 已过期的成员（access 已失效，留着只是占内存） */
@@ -81,10 +92,9 @@ public class SessionService {
         return Boolean.TRUE.equals(exists);
     }
 
-    /** 踢下线：删除该用户全部仍有效的 access 白名单 */
+    /** 踢下线：删除该用户全部仍有效的 access 白名单（单次批量 DEL，无 N+1） */
     public long revokeAllAccess(Long userId) {
         String key = AuthKeys.userAccessJtis(userId);
-        // 先清掉已过期的成员，避免为死 jti 做无意义的 DEL
         pruneExpiredJtis(key);
 
         var members = redis.opsForZSet().range(key, 0, -1);
@@ -92,8 +102,12 @@ public class SessionService {
             redis.delete(key);
             return 0;
         }
-        members.forEach(jti -> redis.delete(AuthKeys.session(jti)));
-        redis.delete(key);
+        List<String> keysToDelete = new ArrayList<>(members.size() + 1);
+        for (String jti : members) {
+            keysToDelete.add(AuthKeys.session(jti));
+        }
+        keysToDelete.add(key);
+        redis.delete(keysToDelete);
         return members.size();
     }
 
@@ -181,7 +195,23 @@ public class SessionService {
         return LocalDateTime.ofInstant(instant, ZoneId.systemDefault());
     }
 
-    /** 供清理任务使用（P1 暂不启用） */
+    /** 定时分批清理过期 refresh_token，防止表无限膨胀 */
+    @Scheduled(cron = "0 30 * * * *")
+    public void scheduledCleanupExpired() {
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(1);
+        int total = 0;
+        for (int i = 0; i < 20; i++) {
+            int deleted = refreshTokenMapper.deleteExpiredBatch(cutoff);
+            total += deleted;
+            if (deleted < 1000) {
+                break;
+            }
+        }
+        if (total > 0) {
+            log.info("已清理 {} 条过期 refresh_token", total);
+        }
+    }
+
     public int deleteExpiredBefore(LocalDateTime before) {
         return refreshTokenMapper.delete(new LambdaQueryWrapper<RefreshToken>()
                 .lt(RefreshToken::getExpiresAt, before));

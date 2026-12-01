@@ -1,6 +1,8 @@
 package top.katzenyasax.kuaikan.user.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -24,6 +26,7 @@ import top.katzenyasax.kuaikan.user.web.dto.FollowStateView;
 import top.katzenyasax.kuaikan.user.web.dto.FollowUserView;
 import top.katzenyasax.kuaikan.user.web.dto.UserProfileView;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -70,6 +73,10 @@ public class FollowService {
     private final OutboxMapper outboxMapper;
     private final ObjectMapper objectMapper;
     private final FollowProperties followProperties;
+    private final Cache<Long, UserProfileView> profileCache = Caffeine.newBuilder()
+            .maximumSize(5_000)
+            .expireAfterWrite(Duration.ofMinutes(2))
+            .build();
 
     public FollowService(UserMapper userMapper,
                          UserFollowMapper followMapper,
@@ -125,6 +132,8 @@ public class FollowService {
             // 快照：user-service 自己就是 t_user 的所有者，同事务内零成本拿到
             User follower = userMapper.selectById(followerId);
             enqueueUserFollowed(follower, followerId, followeeId);
+            evictProfile(followerId);
+            evictProfile(followeeId);
             log.info("新增关注 follower={} followee={}", followerId, followeeId);
         }
         // affectedRows == 0：并发下另一个请求刚刚插入，同样按幂等处理
@@ -135,6 +144,8 @@ public class FollowService {
     public void unfollow(Long followerId, Long followeeId) {
         requireUser(followeeId);
         if (followMapper.deleteByPair(followerId, followeeId) == 1) {
+            evictProfile(followerId);
+            evictProfile(followeeId);
             log.info("取消关注 follower={} followee={}", followerId, followeeId);
         }
         // 删除 0 行 = 本来就没关注。不发 UserFollowed（也没有「取关事件」这种东西）
@@ -144,9 +155,21 @@ public class FollowService {
 
     /** 用户主页资料。游客可读，不含任何当前用户私有字段 */
     public UserProfileView profile(Long userId) {
+        UserProfileView cached = profileCache.getIfPresent(userId);
+        if (cached != null) {
+            return cached;
+        }
         User user = requireUser(userId);
-        return new UserProfileView(user.getId(), user.getNickname(), user.getAvatarUrl(),
+        UserProfileView view = new UserProfileView(user.getId(), user.getNickname(), user.getAvatarUrl(),
                 followMapper.countFollowing(userId), followMapper.countFollowers(userId));
+        profileCache.put(userId, view);
+        return view;
+    }
+
+    public void evictProfile(Long userId) {
+        if (userId != null) {
+            profileCache.invalidate(userId);
+        }
     }
 
     /** ta 关注的人。游客可读 */

@@ -1,5 +1,3 @@
-import { useId } from 'react'
-import { motion } from 'framer-motion'
 import { cn } from '@/shared/lib/cn'
 
 export type SegmentedOption<T extends string> = {
@@ -22,8 +20,6 @@ export function Segmented<T extends string>({
   className?: string
   size?: 'sm' | 'md'
 }) {
-  const groupId = useId()
-
   return (
     <div
       role="tablist"
@@ -50,10 +46,8 @@ export function Segmented<T extends string>({
             style={active ? { color: 'var(--btn-fg, #ffffff)' } : undefined}
           >
             {active && (
-              <motion.span
-                layoutId={`seg-${groupId}`}
-                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                className="absolute inset-0 -z-10 rounded-xl shadow-md"
+              <span
+                className="animate-kk-fade-in absolute inset-0 -z-10 rounded-xl shadow-md"
                 style={{
                   background: 'var(--accent-gradient)',
                   boxShadow: '0 6px 18px -4px rgba(var(--accent-rgb), 0.55)',

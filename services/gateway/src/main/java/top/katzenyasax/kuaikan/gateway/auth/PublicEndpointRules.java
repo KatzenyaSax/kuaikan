@@ -5,23 +5,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
-/**
- * 游客可访问的端点规则。**每条规则是 (方法, 路径) 二元组**，不是单独的路径。
- *
- * 为什么必须带方法：同一路径上常常读公开、写需要登录。
- * `/communities` 的 GET 游客可读、POST 需要登录；P2.3 的 `/posts` 也一样。
- * 只按路径放行会把写端点也一起放行，于是网关注入身份的那段被跳过，
- * 下游 `UserContext.requireUserId()` 抛出 401 —— 症状是"带着 token 反而说没登录"，
- * 排查方向很容易跑偏到 token 上。
- *
- * 配置格式：`<METHOD> <路径或正则>`，方法位置写 `*` 表示任意方法。
- * **格式错误在启动时直接抛异常**，不静默降级：一条写错的放行规则意味着
- * 某个端点悄悄地对全网开放，这种错误必须在部署时就炸出来。
- */
 @Component
 public class PublicEndpointRules {
 
@@ -33,21 +24,63 @@ public class PublicEndpointRules {
     private record Rule(String method, Pattern pattern, boolean exact, String raw) {
     }
 
-    private final List<Rule> rules;
+    private final Map<String, Set<String>> exactByMethod;
+    private final List<Rule> regexRules;
+    private final List<String> rawList;
 
     public PublicEndpointRules(GatewayAuthProperties props) {
-        List<Rule> parsed = new ArrayList<>();
+        Map<String, Set<String>> exactMap = new HashMap<>();
+        List<Rule> regexList = new ArrayList<>();
+        List<String> allRaw = new ArrayList<>();
+
         for (String raw : props.getWhitelist()) {
-            parsed.add(parse(raw, true));
+            Rule r = parse(raw, true);
+            allRaw.add(r.raw());
+            exactMap.computeIfAbsent(r.method(), k -> new HashSet<>()).add(extractExactPath(r.raw()));
         }
         for (String raw : props.getPublicPatterns()) {
-            parsed.add(parse(raw, false));
+            Rule r = parse(raw, false);
+            allRaw.add(r.raw());
+            String literal = tryLiteralPattern(raw);
+            if (literal != null) {
+                exactMap.computeIfAbsent(r.method(), k -> new HashSet<>()).add(literal);
+            } else {
+                regexList.add(r);
+            }
         }
-        this.rules = List.copyOf(parsed);
-        log.info("游客放行规则已加载 {} 条", this.rules.size());
-        for (Rule r : this.rules) {
-            log.info("  放行 {} {}", r.method(), r.raw());
+        Map<String, Set<String>> frozenExact = new HashMap<>(exactMap.size());
+        exactMap.forEach((k, v) -> frozenExact.put(k, Set.copyOf(v)));
+        this.exactByMethod = Map.copyOf(frozenExact);
+        this.regexRules = List.copyOf(regexList);
+        this.rawList = List.copyOf(allRaw);
+        log.info("游客放行规则已加载 {} 条（精确 {} 组，正则 {} 条）",
+                this.rawList.size(), this.exactByMethod.size(), this.regexRules.size());
+        for (String r : this.rawList) {
+            log.info("  放行 {}", r);
         }
+    }
+
+    private static String extractExactPath(String raw) {
+        int space = raw.indexOf(' ');
+        return raw.substring(space + 1).trim();
+    }
+
+    private static String tryLiteralPattern(String raw) {
+        String rest = extractExactPath(raw);
+        String body = rest;
+        if (body.startsWith("^") && body.endsWith("$")) {
+            body = body.substring(1, body.length() - 1);
+        }
+        if (!body.startsWith("/")) {
+            return null;
+        }
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '/' || c == '-' || c == '_')) {
+                return null;
+            }
+        }
+        return body;
     }
 
     private static Rule parse(String raw, boolean exact) {
@@ -72,7 +105,15 @@ public class PublicEndpointRules {
     /** true = 该 (方法, 路径) 对游客开放 */
     public boolean isPublic(String method, String path) {
         String m = method == null ? "" : method.toUpperCase(Locale.ROOT);
-        for (Rule r : rules) {
+        Set<String> methodExact = exactByMethod.get(m);
+        if (methodExact != null && methodExact.contains(path)) {
+            return true;
+        }
+        Set<String> anyExact = exactByMethod.get(ANY_METHOD);
+        if (anyExact != null && anyExact.contains(path)) {
+            return true;
+        }
+        for (Rule r : regexRules) {
             if (!ANY_METHOD.equals(r.method()) && !r.method().equals(m)) {
                 continue;
             }
@@ -85,6 +126,6 @@ public class PublicEndpointRules {
 
     /** 供校验脚本/健康检查读取 */
     public List<String> rawRules() {
-        return rules.stream().map(Rule::raw).toList();
+        return rawList;
     }
 }

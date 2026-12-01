@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 单轮对话内的工具执行上下文：维护引用白名单、检索范围、页面上下文与写提议收集列表。
@@ -23,6 +24,7 @@ public class AiToolContext {
     private final Long messageId;
     private final String retrievalScope;
     private final PageContextDto pageContext;
+    private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, CitationItem> byKey = new LinkedHashMap<>();
     private final Map<Integer, CitationItem> byIndex = new LinkedHashMap<>();
     private final List<ActionProposalView> proposedActions = new ArrayList<>();
@@ -57,22 +59,27 @@ public class AiToolContext {
             return -1;
         }
         String key = "POST:" + postId;
-        CitationItem existing = byKey.get(key);
-        if (existing != null) {
-            return existing.n();
+        lock.lock();
+        try {
+            CitationItem existing = byKey.get(key);
+            if (existing != null) {
+                return existing.n();
+            }
+            int nextN = byIndex.size() + 1;
+            CitationItem item = new CitationItem(
+                    nextN,
+                    postId,
+                    null,
+                    sourceType != null ? sourceType : "POST",
+                    title != null ? title : "无标题",
+                    communityName != null ? communityName : "",
+                    authorNickname != null ? authorNickname : "");
+            byKey.put(key, item);
+            byIndex.put(nextN, item);
+            return nextN;
+        } finally {
+            lock.unlock();
         }
-        int nextN = byIndex.size() + 1;
-        CitationItem item = new CitationItem(
-                nextN,
-                postId,
-                null,
-                sourceType != null ? sourceType : "POST",
-                title != null ? title : "无标题",
-                communityName != null ? communityName : "",
-                authorNickname != null ? authorNickname : "");
-        byKey.put(key, item);
-        byIndex.put(nextN, item);
-        return nextN;
     }
 
     public int registerNoteCitation(String noteId, String title) {
@@ -80,46 +87,76 @@ public class AiToolContext {
             return -1;
         }
         String key = "NOTE:" + noteId;
-        CitationItem existing = byKey.get(key);
-        if (existing != null) {
-            return existing.n();
+        lock.lock();
+        try {
+            CitationItem existing = byKey.get(key);
+            if (existing != null) {
+                return existing.n();
+            }
+            int nextN = byIndex.size() + 1;
+            CitationItem item = new CitationItem(
+                    nextN,
+                    null,
+                    noteId,
+                    "NOTE",
+                    title != null ? title : "无标题笔记",
+                    "我的笔记",
+                    "");
+            byKey.put(key, item);
+            byIndex.put(nextN, item);
+            return nextN;
+        } finally {
+            lock.unlock();
         }
-        int nextN = byIndex.size() + 1;
-        CitationItem item = new CitationItem(
-                nextN,
-                null,
-                noteId,
-                "NOTE",
-                title != null ? title : "无标题笔记",
-                "我的笔记",
-                "");
-        byKey.put(key, item);
-        byIndex.put(nextN, item);
-        return nextN;
     }
 
     public CitationItem getCitationByIndex(int n) {
-        return byIndex.get(n);
+        lock.lock();
+        try {
+            return byIndex.get(n);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public List<CitationItem> allCitations() {
-        return List.copyOf(byIndex.values());
+        lock.lock();
+        try {
+            return List.copyOf(byIndex.values());
+        } finally {
+            lock.unlock();
+        }
     }
 
     public void addAction(ActionProposalView action) {
-        proposedActions.add(action);
+        lock.lock();
+        try {
+            proposedActions.add(action);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public List<ActionProposalView> proposedActions() {
-        return List.copyOf(proposedActions);
+        lock.lock();
+        try {
+            return List.copyOf(proposedActions);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public boolean markProfileProposed() {
-        if (profileProposedInTurn) {
-            return false;
+        lock.lock();
+        try {
+            if (profileProposedInTurn) {
+                return false;
+            }
+            profileProposedInTurn = true;
+            return true;
+        } finally {
+            lock.unlock();
         }
-        profileProposedInTurn = true;
-        return true;
     }
 
     public static String normalizeScope(String raw) {

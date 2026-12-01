@@ -35,11 +35,13 @@ public class TokenService {
 
     private final RsaKeyProvider keyProvider;
     private final RSASSASigner signer;
+    private final RSASSAVerifier verifier;
 
     public TokenService(RsaKeyProvider keyProvider) {
         this.keyProvider = keyProvider;
         try {
             this.signer = new RSASSASigner(keyProvider.signingKey());
+            this.verifier = new RSASSAVerifier(keyProvider.publicKey());
         } catch (JOSEException e) {
             // 密钥不可用属于启动期致命错误，直接失败而不是降级成"发不出 token"
             throw new IllegalStateException("RSA 签名器初始化失败", e);
@@ -109,7 +111,7 @@ public class TokenService {
     public JWTClaimsSet verify(String token, String expectedType) {
         try {
             SignedJWT jwt = SignedJWT.parse(token);
-            if (!jwt.verify(new RSASSAVerifier(keyProvider.publicKey()))) {
+            if (!jwt.verify(verifier)) {
                 throw new IllegalArgumentException("签名校验失败");
             }
             JWTClaimsSet claims = jwt.getJWTClaimsSet();

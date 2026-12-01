@@ -61,6 +61,8 @@ export function Avatar({
         <img
           src={cleanSrc}
           alt={name}
+          loading="lazy"
+          decoding="async"
           data-testid="avatar-image"
           className="h-full w-full object-cover"
           onError={() => setFailedSrc(cleanSrc)}

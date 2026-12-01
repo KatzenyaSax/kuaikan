@@ -1,5 +1,7 @@
 package top.katzenyasax.kuaikan.notification.service;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -11,10 +13,9 @@ import top.katzenyasax.kuaikan.notification.feign.dto.TargetView;
 import top.katzenyasax.kuaikan.notification.feign.dto.CommunityRef;
 import top.katzenyasax.kuaikan.notification.feign.dto.UserSummaryView;
 
+import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 给消息拼快照：拉 actor 的昵称头像、拉 target 的标题摘录。
@@ -70,8 +71,11 @@ public class SnapshotService {
     private final ContentTargetClient contentTargetClient;
     private final CommunityDirectoryClient communityDirectoryClient;
 
-    /** 社群名不可变，可以永久缓存。上限防止无限增长 */
-    private final Map<Long, String> communityNameCache = new ConcurrentHashMap<>();
+    /** 社群名不可变，Caffeine 有界缓存避免长期内存驻留 */
+    private final Cache<Long, String> communityNameCache = Caffeine.newBuilder()
+            .maximumSize(5_000)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
 
     public SnapshotService(UserDirectoryClient userDirectoryClient,
                            ContentTargetClient contentTargetClient,
@@ -137,7 +141,7 @@ public class SnapshotService {
         if (communityId == null) {
             return null;
         }
-        String cached = communityNameCache.get(communityId);
+        String cached = communityNameCache.getIfPresent(communityId);
         if (cached != null) {
             return cached;
         }
@@ -147,12 +151,9 @@ public class SnapshotService {
             throw new IllegalStateException("社群查询返回空 body communityId=" + communityId);
         }
         if (!ref.exists() || ref.name() == null) {
-            // 社群被删了。消息照发，只是点不进去
             return null;
         }
-        if (communityNameCache.size() < 1000) {
-            communityNameCache.put(communityId, ref.name());
-        }
+        communityNameCache.put(communityId, ref.name());
         return ref.name();
     }
 

@@ -11,6 +11,7 @@ import top.katzenyasax.kuaikan.rank.web.dto.HotPage;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 读榜单。
@@ -31,6 +32,10 @@ public class RankQueryService {
 
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
+    /** 基于 rank:hot:{range}:current 版本号的内存快照：每次只查一次 GET current，清榜后立即归零 */
+    private final ConcurrentHashMap<String, RankSnapshot> snapshotCache = new ConcurrentHashMap<>();
+
+    private record RankSnapshot(String version, HotPage page) {}
 
     public RankQueryService(StringRedisTemplate redis, ObjectMapper objectMapper) {
         this.redis = redis;
@@ -91,8 +96,13 @@ public class RankQueryService {
     public HotPage read(String range) {
         try {
             String version = redis.opsForValue().get(currentKey(range));
-            if (version == null) {
+            if (version == null || version.isBlank()) {
+                snapshotCache.remove(range);
                 return new HotPage(range, List.of(), 0);
+            }
+            RankSnapshot cached = snapshotCache.get(range);
+            if (cached != null && version.equals(cached.version())) {
+                return cached.page();
             }
             String zsetKey = zsetKey(range, version);
             String metaKey = metaKey(range, version);
@@ -100,7 +110,9 @@ public class RankQueryService {
             // ZREVRANGE 全部：榜上本来就只有 Top N，不需要分页
             var members = redis.opsForZSet().reverseRangeWithScores(zsetKey, 0, -1);
             if (members == null || members.isEmpty()) {
-                return new HotPage(range, List.of(), 0);
+                HotPage empty = new HotPage(range, List.of(), 0);
+                snapshotCache.put(range, new RankSnapshot(version, empty));
+                return empty;
             }
 
             List<String> ids = new ArrayList<>(members.size());
@@ -131,7 +143,9 @@ public class RankQueryService {
                 items.add(new HotItem(rank, e.postId(), e.title(), e.communityName(),
                         e.authorId(), round(e.score())));
             }
-            return new HotPage(range, items, items.size());
+            HotPage page = new HotPage(range, List.copyOf(items), items.size());
+            snapshotCache.put(range, new RankSnapshot(version, page));
+            return page;
         } catch (Exception e) {
             // Redis 挂了：返回空榜而不是 500。
             // 热榜是可有可无的装饰，不能因为它让整个页面挂掉。

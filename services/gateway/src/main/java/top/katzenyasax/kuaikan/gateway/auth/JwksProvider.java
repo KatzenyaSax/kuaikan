@@ -1,5 +1,6 @@
 package top.katzenyasax.kuaikan.gateway.auth;
 
+import com.nimbusds.jose.crypto.RSASSAVerifier;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
@@ -11,25 +12,25 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 按 kid 缓存公钥。
- *
- * 不硬编码公钥：user-service 换密钥时网关要能自动跟上。
- * 遇到不认识的 kid 就重新拉一次 JWKS（这就是密钥轮换的机制）。
- *
- * **拉不到公钥时必须失败，不能放行** —— 这是安全路径与业务路径的根本区别。
+ * 按 kid 缓存预构建的 {@link RSASSAVerifier}，避免每请求重复构造 JCA PublicKey，
+ * 并通过 single-flight 与未知 kid 冷却时间防止 JWKS 放大风暴。
  */
 @Component
 public class JwksProvider {
 
     private static final Logger log = LoggerFactory.getLogger(JwksProvider.class);
+    private static final long REFRESH_COOLDOWN_NANOS = Duration.ofSeconds(5).toNanos();
 
     private final WebClient webClient;
     private final String jwksUri;
-    private final Map<String, RSAKey> cache = new ConcurrentHashMap<>();
+    private volatile Map<String, RSASSAVerifier> verifierCache = Map.of();
+    private volatile long lastRefreshNanos = 0L;
+    private final AtomicReference<Mono<Map<String, RSASSAVerifier>>> inFlightRefresh = new AtomicReference<>();
 
     public JwksProvider(WebClient.Builder builder,
                         @Value("${kuaikan.auth.jwks-uri:http://user-service:8081/internal/jwks}") String jwksUri) {
@@ -38,26 +39,33 @@ public class JwksProvider {
     }
 
     /**
-     * 取 kid 对应的公钥。缓存未命中时刷新一次。
-     *
-     * @return 找不到则 empty（调用方应返回 401）
+     * 取 kid 对应的验签器。缓存未命中时走 single-flight 刷新（带 5s 冷却防未知 kid 洪水）。
      */
-    public Mono<RSAKey> keyFor(String kid) {
+    public Mono<RSASSAVerifier> verifierFor(String kid) {
         if (kid == null || kid.isBlank()) {
             return Mono.empty();
         }
-        RSAKey cached = cache.get(kid);
+        RSASSAVerifier cached = verifierCache.get(kid);
         if (cached != null) {
             return Mono.just(cached);
         }
+        long now = System.nanoTime();
+        long prev = lastRefreshNanos;
+        if (prev != 0L && now - prev < REFRESH_COOLDOWN_NANOS && !verifierCache.isEmpty()) {
+            return Mono.empty();
+        }
         return refresh().flatMap(loaded -> {
-            RSAKey key = loaded.get(kid);
-            return key == null ? Mono.empty() : Mono.just(key);
+            RSASSAVerifier v = loaded.get(kid);
+            return v == null ? Mono.empty() : Mono.just(v);
         });
     }
 
-    private Mono<Map<String, RSAKey>> refresh() {
-        return webClient.get()
+    private Mono<Map<String, RSASSAVerifier>> refresh() {
+        Mono<Map<String, RSASSAVerifier>> existing = inFlightRefresh.get();
+        if (existing != null) {
+            return existing;
+        }
+        Mono<Map<String, RSASSAVerifier>> fresh = webClient.get()
                 .uri(jwksUri)
                 .retrieve()
                 .bodyToMono(String.class)
@@ -65,21 +73,31 @@ public class JwksProvider {
                 .map(body -> {
                     try {
                         JWKSet set = JWKSet.parse(body);
-                        Map<String, RSAKey> loaded = new ConcurrentHashMap<>();
+                        Map<String, RSASSAVerifier> loaded = new HashMap<>();
                         for (JWK jwk : set.getKeys()) {
                             if (jwk instanceof RSAKey rsaKey && rsaKey.getKeyID() != null) {
-                                loaded.put(rsaKey.getKeyID(), rsaKey);
+                                loaded.put(rsaKey.getKeyID(), new RSASSAVerifier(rsaKey));
                             }
                         }
                         if (loaded.isEmpty()) {
                             throw new IllegalStateException("JWKS 里没有可用的 RSA 公钥");
                         }
-                        cache.putAll(loaded);
-                        log.info("已刷新 JWKS kids={}", loaded.keySet());
-                        return loaded;
+                        Map<String, RSASSAVerifier> snapshot = Map.copyOf(loaded);
+                        this.verifierCache = snapshot;
+                        this.lastRefreshNanos = System.nanoTime();
+                        log.info("已刷新 JWKS kids={}", snapshot.keySet());
+                        return snapshot;
                     } catch (Exception e) {
                         throw new IllegalStateException("解析 JWKS 失败: " + e.getMessage(), e);
                     }
-                });
+                })
+                .doFinally(sig -> inFlightRefresh.set(null))
+                .cache();
+
+        if (inFlightRefresh.compareAndSet(null, fresh)) {
+            return fresh;
+        }
+        Mono<Map<String, RSASSAVerifier>> winner = inFlightRefresh.get();
+        return winner != null ? winner : fresh;
     }
 }

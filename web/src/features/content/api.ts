@@ -1,4 +1,6 @@
+import { useMemo } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { api } from '@/shared/api/client'
 import type { OkData, RequestBody } from '@/shared/api/typed'
 
@@ -189,12 +191,67 @@ export function useDeletePost(postId: string | undefined) {
  * 失效逻辑保证（我们这里只缓存几分钟）。
  */
 export function useUserSummaries(ids: Array<string | undefined>) {
+  const queryClient = useQueryClient()
   const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))].sort()
+  const joinedKey = unique.join(',')
+  const uniqueMemo = useMemo(() => (joinedKey ? joinedKey.split(',') : []), [joinedKey])
+  const cachedAll = useMemo(() => {
+    if (uniqueMemo.length === 0) return [] as UserSummary[]
+    const list: UserSummary[] = []
+    for (const id of uniqueMemo) {
+      const hit = queryClient.getQueryData<UserSummary>(['user-summary', id])
+      if (!hit) return null
+      list.push(hit)
+    }
+    return list
+  }, [queryClient, uniqueMemo])
+
   return useQuery({
-    queryKey: ['users', unique.join(',')],
-    queryFn: () => api.get<UserSummary[]>(`/api/user/users?ids=${unique.map(encodeURIComponent).join(',')}`),
-    enabled: unique.length > 0,
+    queryKey: ['users', joinedKey],
+    queryFn: async () => {
+      const resolved = new Map<string, UserSummary>()
+      const missing: string[] = []
+      for (const id of uniqueMemo) {
+        const hit = queryClient.getQueryData<UserSummary>(['user-summary', id])
+        if (hit) {
+          resolved.set(id, hit)
+        } else {
+          missing.push(id)
+        }
+      }
+      if (missing.length > 0) {
+        const chunks: string[][] = []
+        for (let i = 0; i < missing.length; i += MAX_BATCH_IDS) {
+          chunks.push(missing.slice(i, i + MAX_BATCH_IDS))
+        }
+        const pages = await Promise.all(
+          chunks.map((chunk) =>
+            api.get<UserSummary[]>(
+              `/api/user/users?ids=${chunk.map(encodeURIComponent).join(',')}`,
+            ),
+          ),
+        )
+        for (const u of pages.flat()) {
+          if (u.userId) {
+            queryClient.setQueryData(['user-summary', u.userId], u)
+            resolved.set(u.userId, u)
+          }
+        }
+      }
+      return uniqueMemo.map((id) => resolved.get(id)).filter((u): u is UserSummary => Boolean(u))
+    },
+    ...(cachedAll ? { initialData: cachedAll } : {}),
+    enabled: uniqueMemo.length > 0 && cachedAll === null,
     staleTime: 60_000,
+  })
+}
+
+export function prefetchPostDetail(queryClient: QueryClient, postId: string | undefined) {
+  if (!postId) return
+  void queryClient.prefetchQuery({
+    queryKey: ['post', postId],
+    queryFn: () => api.get<PostDetail>(`${BASE}/${encodeURIComponent(postId)}`),
+    staleTime: 30_000,
   })
 }
 

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import top.katzenyasax.kuaikan.common.mq.CommentCreated;
 import top.katzenyasax.kuaikan.common.mq.InteractionChange;
 import top.katzenyasax.kuaikan.common.mq.UserBanned;
@@ -42,6 +43,7 @@ public class MessageService {
     private final SnapshotService snapshotService;
     private final ObjectMapper objectMapper;
     private final SseService sseService;
+    private final TransactionTemplate tx;
 
     /**
      * FOLLOW 的 24h 同人冷却窗口（P5.5.1）。默认 PT24H，可被 Nacos 覆盖
@@ -53,64 +55,51 @@ public class MessageService {
                           SnapshotService snapshotService,
                           ObjectMapper objectMapper,
                           SseService sseService,
+                          TransactionTemplate tx,
                           @Value("${kuaikan.notification.follow-cooldown:PT24H}") Duration followCooldown) {
         this.messageMapper = messageMapper;
         this.snapshotService = snapshotService;
         this.objectMapper = objectMapper;
         this.sseService = sseService;
+        this.tx = tx;
         this.followCooldown = followCooldown;
     }
 
     /**
-     * 处理一条互动事件。
-     *
-     * <b>判定顺序有讲究：先便宜的，后贵的。</b>
-     * 前三步都是纯内存判断，第四步要跨两个服务拉快照。
-     * 顺序错了就是白花两次网络调用。
-     *
-     * @return true = 处理成功（含"不该发消息"和"已发过"）；false 留给将来需要重投的场景
+     * 处理一条互动事件：远程 Feign 快照查询在事务外执行，不占用 HikariCP 连接。
      */
-    @Transactional
     public boolean onInteractionChanged(String rawPayload) {
         InteractionChange event;
         try {
             event = objectMapper.readValue(rawPayload, InteractionChange.class);
         } catch (Exception e) {
-            // 反序列化不了，重投多少次都没用。记 ERROR 并返回成功，让它进死信队列，
-            // 而不是无限重试堵住整个消费组。
             log.error("互动事件反序列化失败，丢弃 payload={}", rawPayload, e);
             return true;
         }
 
-        // ① 收藏不发消息：它是私密行为，被收藏的人不该知道
         if (event.kind() == InteractionChange.Kind.FAVORITE) {
             return true;
         }
-        // ② 取消不是新消息，是撤销
         if (event.change() == InteractionChange.Change.REMOVED) {
             return true;
         }
         Long actorId = parse(event.actorId());
         Long ownerId = parse(event.targetOwnerId());
-        // ③ 自己赞自己
         if (actorId != null && actorId.equals(ownerId)) {
             return true;
         }
         if (ownerId == null) {
-            // 载荷缺 targetOwnerId 说明生产端有 bug，不是暂时故障
             log.error("互动事件缺少 targetOwnerId，丢弃 eventId={}", event.eventId());
             return true;
         }
 
-        // ④ 到这里才值得花两次跨服务调用
         Actor actor = snapshotService.actor(actorId);
         Target target = snapshotService.target(event.targetType().name(), parse(event.targetId()));
         if (target.ownerId() != null && !target.ownerId().equals(ownerId)) {
-            // 目标作者与事件里的 ownerId 不一致：要么期间有数据变更，要么生产端算错了。
-            // 以 content 的当前真相为准，但记一条 WARN 便于发现飘移。
             log.warn("事件 ownerId 与目标实际作者不一致 eventId={} event={} actual={}",
                     event.eventId(), ownerId, target.ownerId());
         }
+        String communityName = resolveCommunityNameQuietly(target.communityId());
 
         Message row = new Message();
         row.setUserId(ownerId);
@@ -124,18 +113,16 @@ public class MessageService {
         row.setTargetId(parse(event.targetId()));
         row.setTargetTitle(SnapshotService.trim(target.title(), 255));
         row.setExcerpt(trimExcerpt(target.excerpt()));
-        // 点赞的是评论时，直接滚到那条评论；点赞帖子时没有锚点。
-        // 被赞的评论本身可能是回复，但 TargetView 没返回它的 root —— 那种情况
-        // 前端退化为停在帖子页（点赞回复的消息本来就少见）
-        fillNavigation(row, target.postId(), target.communityId(),
+        fillNavigationWithName(row, target.postId(), communityName,
                 isCommentTarget(event) ? parse(event.targetId()) : null, null);
         row.setCreatedAt(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
 
-        if (messageMapper.insertIgnore(row) == 0) {
+        Boolean inserted = tx.execute(s -> messageMapper.insertIgnore(row) == 1);
+        if (!Boolean.TRUE.equals(inserted)) {
             log.info("重复投递，已忽略 eventId={}", event.eventId());
             return true;
         }
-        pushAfterCommit(ownerId, row);
+        sseService.pushNewMessage(ownerId, String.valueOf(row.getId()), row.getType());
         log.info("消息已落库 userId={} type=LIKE actor={} eventId={}",
                 ownerId, actor.nickname(), event.eventId());
         return true;
@@ -184,7 +171,6 @@ public class MessageService {
      *
      * 自己评论自己的帖子、自己 @ 自己，都不该给自己发消息。
      */
-    @Transactional
     public boolean onCommentCreated(String rawPayload) {
         CommentCreated event;
         try {
@@ -198,8 +184,6 @@ public class MessageService {
         Long postAuthorId = parse(event.postAuthorId());
         Long replyToUserId = parse(event.replyToUserId());
 
-        // 接收人 -> 类型。LinkedHashMap 保序，让日志和插入顺序可预期。
-        // 先放 COMMENT，再放 MENTION，putIfAbsent 保证 COMMENT 不会被覆盖。
         Map<Long, String> recipients = new LinkedHashMap<>();
         if (postAuthorId != null) {
             recipients.put(postAuthorId, Message.TYPE_COMMENT);
@@ -220,35 +204,43 @@ public class MessageService {
             return true;
         }
 
-        // 快照：actor 只拉一次，target（被评论的帖子）也只拉一次
+        // 快照与社群名在事务外一次性解析（不再在收件人循环里重复调用）
         Actor actor = snapshotService.actor(actorId);
-        Target target = snapshotService.target("POST", parse(event.postId()));
+        Long postId = parse(event.postId());
+        Target target = snapshotService.target("POST", postId);
+        String communityName = resolveCommunityNameQuietly(parse(event.communityId()));
+        Long commentId = parse(event.commentId());
+        Long rootCommentId = parse(event.rootCommentId());
+        String targetTitle = SnapshotService.trim(target.title(), 255);
+        String excerpt = trimExcerpt(event.excerpt());
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS);
 
-        int created = 0;
-        for (Map.Entry<Long, String> e : recipients.entrySet()) {
-            Message row = new Message();
-            row.setUserId(e.getKey());
-            row.setType(e.getValue());
-            row.setSourceEventId(event.eventId());
-            row.setActorId(actorId);
-            row.setActorNickname(actor.nickname());
-            row.setActorAvatar(actor.avatarUrl());
-            // 评论消息指向**帖子**：点进去要落到那条帖子的评论区，而不是某个孤立的评论
-            row.setTargetType(Message.TARGET_POST);
-            row.setTargetId(parse(event.postId()));
-            row.setTargetTitle(SnapshotService.trim(target.title(), 255));
-            row.setExcerpt(trimExcerpt(event.excerpt()));
-            // 落在**新评论**上；rootCommentId 用来展开折叠的回复列表
-            fillNavigation(row, parse(event.postId()), parse(event.communityId()),
-                    parse(event.commentId()), parse(event.rootCommentId()));
-            row.setCreatedAt(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
-            if (messageMapper.insertIgnore(row) == 1) {
-                created += 1;
-                pushAfterCommit(e.getKey(), row);
+        List<Message> inserted = new java.util.ArrayList<>(recipients.size());
+        tx.executeWithoutResult(s -> {
+            for (Map.Entry<Long, String> e : recipients.entrySet()) {
+                Message row = new Message();
+                row.setUserId(e.getKey());
+                row.setType(e.getValue());
+                row.setSourceEventId(event.eventId());
+                row.setActorId(actorId);
+                row.setActorNickname(actor.nickname());
+                row.setActorAvatar(actor.avatarUrl());
+                row.setTargetType(Message.TARGET_POST);
+                row.setTargetId(postId);
+                row.setTargetTitle(targetTitle);
+                row.setExcerpt(excerpt);
+                fillNavigationWithName(row, postId, communityName, commentId, rootCommentId);
+                row.setCreatedAt(now);
+                if (messageMapper.insertIgnore(row) == 1) {
+                    inserted.add(row);
+                }
             }
+        });
+        for (Message row : inserted) {
+            sseService.pushNewMessage(row.getUserId(), String.valueOf(row.getId()), row.getType());
         }
         log.info("评论消息已落库 postId={} actor={} 接收人={} 新建={}",
-                event.postId(), actor.nickname(), recipients.size(), created);
+                event.postId(), actor.nickname(), recipients.size(), inserted.size());
         return true;
     }
 
@@ -256,28 +248,24 @@ public class MessageService {
         return event.targetType() == InteractionChange.TargetType.COMMENT;
     }
 
-    /**
-     * 填跳转需要的三个字段。
-     *
-     * <b>为什么在写入时固化，而不是读的时候现查</b>：
-     * 读一页消息要拼 N 个 URL，现查就是 N 次跨服务调用，
-     * 违反不变量 2（读路径禁止跨服务同步调用）。而消息本来就是快照。
-     *
-     * 社群名解析失败不能连累消息落库——名字拿不到就没有跳转，消息本身仍然有意义。
-     */
-    private void fillNavigation(Message row, Long postId, Long communityId,
-                                Long commentId, Long rootCommentId) {
+    private String resolveCommunityNameQuietly(Long communityId) {
+        if (communityId == null) {
+            return null;
+        }
+        try {
+            return snapshotService.communityName(communityId);
+        } catch (Exception e) {
+            log.warn("社群名解析失败，本条消息没有跳转 communityId={} 原因={}", communityId, e.toString());
+            return null;
+        }
+    }
+
+    private static void fillNavigationWithName(Message row, Long postId, String communityName,
+                                               Long commentId, Long rootCommentId) {
         row.setPostId(postId);
         row.setCommentId(commentId);
         row.setRootCommentId(rootCommentId);
-        if (communityId == null) {
-            return;
-        }
-        try {
-            row.setCommunityName(snapshotService.communityName(communityId));
-        } catch (Exception e) {
-            log.warn("社群名解析失败，本条消息没有跳转 communityId={} 原因={}", communityId, e.toString());
-        }
+        row.setCommunityName(communityName);
     }
 
     /** 未读五类。没出现过的类型补 0，让前端不用判 undefined */

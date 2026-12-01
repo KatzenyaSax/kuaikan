@@ -15,6 +15,9 @@ spring:
       timeout: 2s
 
   cloud:
+    loadbalancer:
+      cache:
+        ttl: 15s
     nacos:
       discovery:
         server-addr: ${NACOS_ADDR:127.0.0.1:8848}
@@ -23,6 +26,13 @@ spring:
     gateway:
       server:
         webflux:
+          httpclient:
+            connect-timeout: 3000
+            pool:
+              type: elastic
+              max-idle-time: 20s
+              max-life-time: 5m
+              eviction-interval: 30s
           discovery:
             locator:
               enabled: false

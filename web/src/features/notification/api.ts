@@ -48,7 +48,7 @@ export function useUnread() {
   })
 }
 
-export function useMessages(type: MessageType) {
+export function useMessages(type: MessageType, enabled = true) {
   const status = useSession((s) => s.status)
   return useInfiniteQuery({
     queryKey: ['messages', type],
@@ -59,7 +59,7 @@ export function useMessages(type: MessageType) {
       ),
     initialPageParam: '',
     getNextPageParam: (last) => last.nextCursor ?? undefined,
-    enabled: status === 'authenticated',
+    enabled: status === 'authenticated' && enabled,
   })
 }
 

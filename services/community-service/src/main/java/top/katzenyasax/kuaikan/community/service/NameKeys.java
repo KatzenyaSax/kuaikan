@@ -21,17 +21,17 @@ public final class NameKeys {
 
     private static final java.util.regex.Pattern VALID =
             java.util.regex.Pattern.compile("^[\\p{IsHan}a-z0-9 _-]+$");
+    private static final java.util.regex.Pattern WHITESPACE =
+            java.util.regex.Pattern.compile("\\s+");
 
     public static String of(String name) {
         if (name == null) {
             return "";
         }
-        String key = Normalizer.normalize(name, Normalizer.Form.NFKC)
+        String normalized = Normalizer.normalize(name, Normalizer.Form.NFKC)
                 .trim()
-                .toLowerCase(Locale.ROOT)
-                .replaceAll("\\s+", "-");
-        // 长度按字符算：中文一个字符可能占 3 字节，但 uk_name_key 是 VARCHAR(64)，
-        // 这里再兜一层，避免规范化后变长导致插入失败
+                .toLowerCase(Locale.ROOT);
+        String key = WHITESPACE.matcher(normalized).replaceAll("-");
         return key.length() > 64 ? key.substring(0, 64) : key;
     }
 

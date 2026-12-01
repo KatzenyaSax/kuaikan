@@ -37,7 +37,7 @@ public class InternalPathBlockFilter implements GlobalFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getPath().value();
 
-        if (INTERNAL_PATH.matcher(path).matches()) {
+        if (path.contains("/internal") && INTERNAL_PATH.matcher(path).matches()) {
             // 记 warn 是有意的：出现这条日志说明有人在探测内部端点
             log.warn("拦截内部路径访问 path={} remote={}", path, exchange.getRequest().getRemoteAddress());
             exchange.getResponse().setStatusCode(HttpStatus.NOT_FOUND);

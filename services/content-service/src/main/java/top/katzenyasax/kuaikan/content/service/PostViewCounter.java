@@ -4,34 +4,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import top.katzenyasax.kuaikan.content.mapper.PostMapper;
 
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
 
-/**
- * 浏览量计数：Redis 缓冲 + 定期回写 MySQL。
- *
- * <h2>为什么不能直接 UPDATE t_post</h2>
- *
- * 1. **GET 会变成写操作** —— 语义被破坏，不能缓存，也不能重试
- * 2. **热点帖打爆写路径** —— 每看一次一次 UPDATE
- * 3. **与缓存根本不兼容** —— nginx 的 L0 与 Caffeine 的 L1 命中时，
- *    请求根本到不了服务，"每次请求 +1" 无从谈起
- *
- * <h2>为什么不精确是允许的</h2>
- *
- * 口径已经定死为"不要求精确"（P2 的 V1 迁移里就把它列为待定，P5 定成不精确）。
- * 所以：Redis 挂了丢一批计数、缓存命中少算、flush 期间并发丢失——
- * 全都接受。它只是热度公式里的一个 0.5 权重项。
- *
- * <h2>为什么用 SET 记录脏 id 而不是 SCAN</h2>
- *
- * `SCAN` 在生产 Redis 上是危险操作（尤其带 MATCH）。
- * 用一个 set 记录"哪些帖子有未回写的浏览"是 O(脏帖数) 的，
- * 而且天然去重——同一个帖子被看 100 次，set 里也只有一条。
- */
 @Service
 public class PostViewCounter {
 
@@ -45,89 +26,105 @@ public class PostViewCounter {
     /** 单轮最多处理多少个帖子，避免一次 flush 太久 */
     private static final int FLUSH_BATCH = 500;
 
+    private static final DefaultRedisScript<Long> RECORD_VIEW_SCRIPT = new DefaultRedisScript<>("""
+            redis.call('INCR', KEYS[1])
+            redis.call('SADD', KEYS[2], ARGV[1])
+            return 1
+            """, Long.class);
+
+    @SuppressWarnings("rawtypes")
+    private static final DefaultRedisScript<List> POP_BATCH_SCRIPT = new DefaultRedisScript<>("""
+            local out = {}
+            for i = 1, #ARGV do
+              local id = ARGV[i]
+              local v = redis.call('GETDEL', 'view:post:' .. id)
+              redis.call('SREM', KEYS[1], id)
+              if v then
+                table.insert(out, id)
+                table.insert(out, v)
+              end
+            end
+            return out
+            """, List.class);
+
     private final StringRedisTemplate redis;
     private final PostMapper postMapper;
+    private final TransactionTemplate tx;
 
-    public PostViewCounter(StringRedisTemplate redis, PostMapper postMapper) {
+    public PostViewCounter(StringRedisTemplate redis, PostMapper postMapper, TransactionTemplate tx) {
         this.redis = redis;
         this.postMapper = postMapper;
+        this.tx = tx;
     }
 
     /**
-     * 记一次浏览。
-     *
-     * <b>失败只记 WARN 不抛</b>：浏览量涨不上去是遗憾，让帖子详情页 500 是事故。
-     * 这是本项目里少数几个"显式降级"的位置之一。
+     * 记一次浏览（单次 Redis Lua RTT）。
      */
     public void recordView(Long postId) {
         if (postId == null) {
             return;
         }
         try {
-            redis.opsForValue().increment(KEY_PREFIX + postId);
-            redis.opsForSet().add(DIRTY_SET, String.valueOf(postId));
+            String idStr = String.valueOf(postId);
+            redis.execute(RECORD_VIEW_SCRIPT, List.of(KEY_PREFIX + idStr, DIRTY_SET), idStr);
         } catch (DataAccessException e) {
             log.warn("浏览量计数失败（不影响浏览）postId={} 原因={}", postId, e.toString());
         }
     }
 
     /**
-     * 把 Redis 里的增量回写到 MySQL，然后清掉计数器。
-     *
-     * <b>用 getAndDelete 而不是 GET 再 DEL</b>：两步之间到达的浏览会被丢掉。
-     * getAndDelete 是原子的，代价只是"这批增量如果写库失败就真的没了"——
-     * 与"不要求精确"一致。
+     * 把 Redis 里的增量批量回写到 MySQL（Lua 原子取走 + 单事务批量写库）。
      */
     @Scheduled(fixedDelayString = "${kuaikan.view.flush-interval:60s}")
     public void flush() {
-        Set<String> dirty;
+        List<String> batchIds;
         try {
-            dirty = redis.opsForSet().members(DIRTY_SET);
+            batchIds = redis.opsForSet().randomMembers(DIRTY_SET, FLUSH_BATCH);
         } catch (DataAccessException e) {
             log.warn("浏览回写跳过：读不到脏集合 {}", e.toString());
             return;
         }
-        if (dirty == null || dirty.isEmpty()) {
+        if (batchIds == null || batchIds.isEmpty()) {
             return;
         }
 
-        int done = 0;
-        for (String raw : dirty) {
-            if (done >= FLUSH_BATCH) {
-                // 剩下的留到下一轮：不清它的 dirty 标记
-                break;
-            }
-            Long postId;
-            try {
-                postId = Long.parseLong(raw);
-            } catch (NumberFormatException e) {
-                // 脏数据，从集合里摘掉，否则每轮都会卡在它上面
-                redis.opsForSet().remove(DIRTY_SET, raw);
-                continue;
-            }
+        // 去重（randomMembers 可能返回重复元素）
+        List<String> uniqueIds = batchIds.stream().distinct().toList();
+        List<?> popped;
+        try {
+            popped = redis.execute(POP_BATCH_SCRIPT, List.of(DIRTY_SET), uniqueIds.toArray());
+        } catch (DataAccessException e) {
+            log.warn("浏览回写跳过：批量读取 Redis 失败 {}", e.toString());
+            return;
+        }
+        if (popped == null || popped.isEmpty()) {
+            return;
+        }
 
-            String value;
+        List<long[]> updates = new ArrayList<>(popped.size() / 2);
+        for (int i = 0; i + 1 < popped.size(); i += 2) {
             try {
-                value = redis.opsForValue().getAndDelete(KEY_PREFIX + postId);
-            } catch (DataAccessException e) {
-                log.warn("浏览回写跳过 postId={} 原因={}", postId, e.toString());
-                break;
-            }
-            // 计数为 0 或已被别的实例取走：只需把标记摘掉
-            redis.opsForSet().remove(DIRTY_SET, raw);
-            if (value == null) {
-                continue;
-            }
-            try {
-                postMapper.addViewCount(postId, Integer.parseInt(value));
-                done += 1;
-            } catch (Exception e) {
-                // 写库失败：这一批增量就丢了（口径允许）。记 WARN 便于观察频率
-                log.warn("浏览回写失败，丢弃 {} 次 postId={} 原因={}", value, postId, e.toString());
+                long postId = Long.parseLong(String.valueOf(popped.get(i)));
+                int delta = Integer.parseInt(String.valueOf(popped.get(i + 1)));
+                if (delta > 0) {
+                    updates.add(new long[]{postId, delta});
+                }
+            } catch (NumberFormatException ignored) {
+                // 脏数据已在 Lua 中被 SREM
             }
         }
-        if (done > 0) {
-            log.debug("浏览回写完成 {} 个帖子", done);
+        if (updates.isEmpty()) {
+            return;
+        }
+        try {
+            tx.executeWithoutResult(status -> {
+                for (long[] u : updates) {
+                    postMapper.addViewCount(u[0], (int) u[1]);
+                }
+            });
+            log.debug("浏览回写完成 {} 个帖子", updates.size());
+        } catch (Exception e) {
+            log.warn("浏览批量回写失败，丢弃 {} 个帖子增量 原因={}", updates.size(), e.toString());
         }
     }
 }

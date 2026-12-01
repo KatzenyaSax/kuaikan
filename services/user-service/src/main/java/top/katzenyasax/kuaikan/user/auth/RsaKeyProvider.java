@@ -37,9 +37,11 @@ public class RsaKeyProvider {
     private static final String PUBLIC_FILE = "jwt-public.pem";
 
     private final RSAKey rsaKey;
+    private final String jwksJson;
 
     public RsaKeyProvider(@Value("${kuaikan.auth.key-dir:/app/keys}") String keyDir) {
         this.rsaKey = loadOrGenerate(Path.of(keyDir));
+        this.jwksJson = "{\"keys\":[" + this.rsaKey.toPublicJWK().toJSONString() + "]}";
     }
 
     /** 含私钥，用于签发。**不要外传** */
@@ -53,7 +55,7 @@ public class RsaKeyProvider {
     }
 
     public String jwksJson() {
-        return "{\"keys\":[" + publicKey().toJSONString() + "]}";
+        return jwksJson;
     }
 
     private RSAKey loadOrGenerate(Path dir) {
