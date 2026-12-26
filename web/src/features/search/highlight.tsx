@@ -4,10 +4,10 @@ const OPEN = '\uE000'
 const CLOSE = '\uE001'
 
 const MARK_CLASS =
-  'rounded-md border border-[rgba(var(--accent-rgb),0.35)] bg-[var(--color-primary-soft)] px-1 py-0.5 font-semibold text-foreground'
+  'bg-transparent font-bold text-foreground underline underline-offset-4'
 
 /**
- * 安全高亮渲染器：按后端 `\uE000...\uE001` 切片为纯 React 节点，绝不使用 dangerouslySetInnerHTML。
+ * 安全高亮渲染器：按后端 `\uE000...\uE001` 切片为纯 React 节点，严禁 dangerouslySetInnerHTML。
  */
 export const HighlightedText = memo(function HighlightedText({
   text,

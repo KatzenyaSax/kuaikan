@@ -1,19 +1,13 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark" class="dark">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>kuaikan · 极光社群讨论空间</title>
-    <script>
-      ;(function () {
-        try {
-          var t = localStorage.getItem('kuaikan-theme') || 'dark'
-          var theme = t === 'light' ? 'light' : 'dark'
-          document.documentElement.setAttribute('data-theme', theme)
-          document.documentElement.classList.toggle('dark', theme === 'dark')
-        } catch (e) {}
-      })()
-    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="preload" href="/node_modules/@fontsource/unifrakturmaguntia/files/unifrakturmaguntia-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <title>Kuaikan · 快看社群</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='white'/%3E%3Cpath d='M2 3H30M2 28H30' stroke='%23121212' stroke-width='2'/%3E%3Ctext x='16' y='24' font-family='serif' text-anchor='middle' font-weight='bold' font-size='24'%3EK%3C/text%3E%3C/svg%3E" />
   </head>
   <body>
     <div id="root"></div>

@@ -1,9 +1,12 @@
 import { memo } from 'react'
-import { Link } from 'react-router'
+import { Link, useParams } from 'react-router'
+import { useHotRank } from '@/features/rank/api'
+import { Headline } from '@/features/rank/edition'
+import { ScoreSparkline } from '@/features/rank/score-chart'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Clock, Eye, ShieldBan, Trash2 } from 'lucide-react'
+import { ShieldBan, Trash2 } from 'lucide-react'
 import type { PostDetail, UserSummary } from '@/features/content/api'
 import { FollowButton } from '@/features/social/follow-button'
 import { Avatar } from '@/shared/ui/avatar'
@@ -18,6 +21,7 @@ const MARKDOWN_COMPONENTS: Components = {
 export const PostContent = memo(function PostContent({
   post,
   author,
+  authorPending,
   followState,
   isAuthor,
   isCommunityAdmin,
@@ -26,28 +30,34 @@ export const PostContent = memo(function PostContent({
 }: {
   post: PostDetail
   author: UserSummary | null
+  authorPending: boolean
   followState?: { following: boolean; followedBy: boolean } | undefined
   isAuthor: boolean
   isCommunityAdmin: boolean
   onDeletePost: () => void
   onBanAuthor?: (() => void) | undefined
 }) {
+  const { name } = useParams()
+  const { data } = useHotRank('week')
+  const rank = data?.items?.find((p) => p.postId === post.id)
   const showAdminDelete = isCommunityAdmin && !isAuthor
-  const showAdminBan = isCommunityAdmin && !isAuthor && Boolean(post.authorId) && Boolean(onBanAuthor)
+  const showAdminBan =
+    isCommunityAdmin && !isAuthor && Boolean(post.authorId) && Boolean(onBanAuthor)
 
   return (
-    <article className="space-y-6">
-      {/* 标题与元信息 */}
-      <header className="space-y-4 border-b border-[var(--border-glass)] pb-5">
-        <h1
-          data-testid="post-title"
-          className="font-display text-2xl leading-tight font-extrabold tracking-tight text-foreground sm:text-3xl"
-        >
-          {post.title}
-        </h1>
-
+    <article className="story">
+      <header>
+        <div className="kicker">
+          <Link to={'/c/' + encodeURIComponent(name ?? '')}>{name}</Link>
+          <span className="kicker-rule" />
+          <span>{post.viewCount} 次浏览</span>
+        </div>
+        <div className="headline-row">
+          <h1 data-testid="post-title"><Headline text={post.title} /></h1>
+          {rank && <ScoreSparkline post={rank} items={data?.items ?? []} />}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* 作者行 */}
+          {/* 作者与发布时间 */}
           <div className="flex flex-wrap items-center gap-3">
             {author && post.authorId ? (
               <Link
@@ -55,7 +65,7 @@ export const PostContent = memo(function PostContent({
                 data-testid="post-author-link"
                 className="group inline-flex items-center gap-2.5"
               >
-                <Avatar name={author.nickname ?? '?'} src={author.avatarUrl} size="sm" ring />
+                <Avatar name={author.nickname ?? '?'} src={author.avatarUrl} size="sm" />
                 <div>
                   <span
                     data-testid="post-author"
@@ -65,26 +75,25 @@ export const PostContent = memo(function PostContent({
                   </span>
                   <span
                     data-testid="post-time"
-                    className="tabular-nums inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                    className="tabular-nums font-mono text-[11px] text-muted-foreground"
                   >
-                    <Clock className="h-3 w-3" />
                     {absoluteDateTime(post.createdAt)}
                   </span>
                 </div>
               </Link>
             ) : (
               <div className="inline-flex items-center gap-2.5">
-                <Avatar name="注销" size="sm" />
+                <Avatar name={authorPending ? "…" : "注销"} size="sm" />
                 <div>
                   <span
                     data-testid="post-author-deleted"
                     className="block text-sm font-medium text-muted-foreground"
                   >
-                    已注销用户
+                    {authorPending ? '正在加载作者…' : '已注销用户'}
                   </span>
                   <span
                     data-testid="post-time"
-                    className="tabular-nums text-[11px] text-muted-foreground"
+                    className="tabular-nums font-mono text-[11px] text-muted-foreground"
                   >
                     {absoluteDateTime(post.createdAt)}
                   </span>
@@ -102,15 +111,15 @@ export const PostContent = memo(function PostContent({
             )}
           </div>
 
-          {/* 右侧浏览数与治理操作 */}
+          {/* 帖子管理 */}
           <div className="flex flex-wrap items-center gap-2">
-            <span className="tabular-nums inline-flex items-center gap-1 rounded-full border border-[var(--border-glass)] bg-[var(--bg-input)] px-3 py-1 text-xs text-muted-foreground">
-              <Eye className="h-3.5 w-3.5 text-primary" />
-              {String(post.viewCount ?? 0)} 次阅读
-            </span>
-
             {isAuthor && (
-              <Button variant="ghost" size="sm" onClick={onDeletePost} className="text-danger hover:text-danger">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onDeletePost}
+                className="text-danger hover:text-danger"
+              >
                 <Trash2 className="h-3.5 w-3.5" />
                 删除帖子
               </Button>
@@ -143,7 +152,6 @@ export const PostContent = memo(function PostContent({
         </div>
       </header>
 
-      {/* Markdown 正文 */}
       <div data-testid="post-body" className="prose-aurora">
         <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
           {post.body ?? ''}

@@ -10,10 +10,6 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useAiStore } from '@/features/ai/ai-store'
-
-const AiComposeBar = lazy(() =>
-  import('@/features/ai/ai-compose-bar').then((m) => ({ default: m.AiComposeBar })),
-)
 import { useSession } from '@/features/auth/session'
 import { BanMemberDialog } from '@/features/community/ban-member-dialog'
 import { ConfirmDialog } from '@/features/community/dialog'
@@ -40,6 +36,10 @@ import { Segmented } from '@/shared/ui/segmented'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { relativeTime } from '@/shared/lib/time'
 import { cn } from '@/shared/lib/cn'
+
+const AiComposeBar = lazy(() =>
+  import('@/features/ai/ai-compose-bar').then((m) => ({ default: m.AiComposeBar })),
+)
 
 export function CommentSection({
   postId,
@@ -84,19 +84,18 @@ export function CommentSection({
   const { data: users } = useUserSummaries(userIds)
 
   const commentTargets = useMemo(
-    () => items.map((c) => `COMMENT:${c.id ?? ''}`).filter((t) => t !== 'COMMENT:'),
+    () => items.map((c) => `comment:${c.id ?? ''}`).filter((t) => t !== 'comment:'),
     [items],
   )
   const { data: states } = useInteractionStates(commentTargets, isAuth)
   const likedSet = useMemo(() => {
     const s = new Set<string>()
     for (const st of states ?? []) {
-      if (st.targetType === 'COMMENT' && st.liked && st.targetId) s.add(st.targetId)
+      if (st.targetType === 'comment' && st.liked && st.targetId) s.add(st.targetId)
     }
     return s
   }, [states])
 
-  // 锚点评论自动滚动 + 2 秒极光脉冲高亮 + 清理 URL 参数
   useEffect(() => {
     if (!anchorCommentId) return
     let cancelled = false
@@ -147,15 +146,17 @@ export function CommentSection({
   }
 
   return (
-    <section data-testid="comment-section" className="mt-8 space-y-5">
-      {/* 评论区顶栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section data-testid="comment-section" className="mt-6 space-y-4 border-t-2 pt-2">
+      {/* 评论区头 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
         <div className="flex items-center gap-2.5">
-          <MessageCircle className="h-5 w-5 text-primary" />
-          <h2 className="font-display text-lg font-bold text-foreground">评论讨论</h2>
+          <MessageCircle className="h-4 w-4 text-primary" />
+          <h2 className="font-display text-lg font-bold tracking-tight text-foreground">
+            评论
+          </h2>
           <span
             data-testid="comment-count"
-            className="tabular-nums rounded-full border border-[var(--border-glass-strong)] bg-[var(--bg-input)] px-2.5 py-0.5 font-mono text-xs font-semibold text-secondary-foreground"
+            className="tabular-nums font-mono text-xs font-bold text-foreground"
           >
             {String(commentCount)}
           </span>
@@ -191,32 +192,35 @@ export function CommentSection({
           }}
         />
       ) : (
-        <Card padding="sm" spotlight={false} className="rounded-2xl text-center">
+        <Card padding="none" className="comment-login">
           <p data-testid="comment-login-hint" className="text-sm text-muted-foreground">
-            <Link to="/login" className="font-semibold text-primary hover:underline">
+            <Link to="/login" className="font-bold text-primary hover:underline">
               登录
             </Link>{' '}
-            并加入社群后即可参与评论讨论
+            并加入社群后即可参与评论
           </p>
         </Card>
       )}
 
       {/* 评论列表 */}
       {commentsQuery.isPending ? (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-24 w-full rounded-2xl" />
+            <Skeleton key={i} className="h-24 w-full" />
           ))}
         </div>
       ) : items.length === 0 ? (
         <p
           data-testid="comment-empty"
-          className="rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-surface)] py-10 text-center text-sm text-muted-foreground"
+          className="border-t border-[var(--line)] py-4 text-sm text-muted-foreground"
         >
           还没有评论，来发表第一条精彩见解吧。
         </p>
       ) : (
-        <ul data-testid="comment-list" className="m-0 list-none space-y-3 p-0">
+        <ul
+          data-testid="comment-list"
+          className="m-0 list-none divide-y divide-[var(--line)] bg-[var(--bg-surface)] p-0"
+        >
           {items.map((c) => {
             const id = c.id ?? ''
             const isExpanded = Boolean(expandedRoots[id]) || anchorRootId === id
@@ -249,7 +253,7 @@ export function CommentSection({
       )}
 
       {commentsQuery.hasNextPage && (
-        <div className="pt-2 text-center">
+        <div className="pt-1 text-center">
           <Button
             variant="secondary"
             size="sm"
@@ -262,7 +266,6 @@ export function CommentSection({
         </div>
       )}
 
-      {/* 管理员删评确认弹窗 */}
       <ConfirmDialog
         open={Boolean(adminDeleteTarget)}
         onClose={() => setAdminDeleteTarget(null)}
@@ -277,7 +280,6 @@ export function CommentSection({
         confirmTestId="btn-confirm-delete-comment"
       />
 
-      {/* 管理员封禁评论作者弹窗 */}
       {banTarget && (
         <BanMemberDialog
           open={Boolean(banTarget)}
@@ -343,12 +345,12 @@ function CommentComposer({
   return (
     <form
       onSubmit={handleSubmit}
-      className="glass-panel rounded-2xl p-3.5 space-y-2.5"
+      className="space-y-2.5 border border-[var(--line-strong)] bg-[var(--bg-surface)] p-3.5"
     >
       {replyTo && (
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
           <span>
-            正在回复 <strong className="text-primary">{replyTo.nickname}</strong>
+            REPLY TO <strong className="text-primary">{replyTo.nickname}</strong>
           </span>
           {onCancel && (
             <button
@@ -382,7 +384,7 @@ function CommentComposer({
       />
       {error && <p className="text-xs font-medium text-danger">{error}</p>}
       <div className="flex items-center justify-between">
-        <span className="tabular-nums text-[11px] text-muted-foreground">
+        <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
           {String(body.length)} / 2000
         </span>
         <Button
@@ -445,24 +447,23 @@ function TopLevelCommentItem({
       id={`comment-${id}`}
       data-testid="comment-item"
       className={cn(
-        'glass-panel rounded-2xl p-4 transition-all',
+        'cv-comment p-4 transition-colors',
         isHighlighted && 'comment-anchor-flash',
       )}
     >
       {comment.deleted ? (
-        <p data-testid="comment-deleted" className="text-xs italic text-muted-foreground">
+        <p data-testid="comment-deleted" className="font-mono text-xs italic text-muted-foreground">
           该评论已删除
         </p>
       ) : (
         <div className="space-y-2.5">
-          {/* 评论作者头 */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex min-w-0 items-center gap-2">
               {comment.authorId ? (
                 <Link
                   to={`/u/${encodeURIComponent(comment.authorId)}`}
                   data-testid="comment-author-link"
-                  className="inline-flex items-center gap-2 min-w-0 group"
+                  className="group inline-flex min-w-0 items-center gap-2"
                 >
                   <Avatar name={nick} src={author?.avatarUrl} size="xs" />
                   <span
@@ -483,12 +484,11 @@ function TopLevelCommentItem({
                 </Pill>
               )}
             </div>
-            <span className="tabular-nums shrink-0 text-[11px] text-muted-foreground">
+            <span className="tabular-nums shrink-0 font-mono text-[10px] text-muted-foreground">
               {relativeTime(comment.createdAt)}
             </span>
           </div>
 
-          {/* 评论正文（支持 @mention 链接） */}
           <p
             data-testid="comment-body"
             className="whitespace-pre-wrap text-sm leading-relaxed text-secondary-foreground"
@@ -496,10 +496,9 @@ function TopLevelCommentItem({
             <MentionText body={comment.body} mentions={comment.mentions} />
           </p>
 
-          {/* 评论操作条 */}
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <LikeButton
-              targetType="COMMENT"
+              targetType="comment"
               targetId={id}
               liked={liked}
               count={comment.likeCount ?? 0}
@@ -511,7 +510,7 @@ function TopLevelCommentItem({
                 type="button"
                 data-testid="btn-reply"
                 onClick={() => setReplyOpen((v) => !v)}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
               >
                 <CornerDownRight className="h-3.5 w-3.5" />
                 回复
@@ -523,7 +522,7 @@ function TopLevelCommentItem({
                 type="button"
                 data-testid="btn-delete-comment"
                 onClick={() => onSelfDelete(id)}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--color-danger-soft)] hover:text-danger"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-[var(--color-danger-soft)] hover:text-danger"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 删除
@@ -536,7 +535,7 @@ function TopLevelCommentItem({
                   type="button"
                   data-testid="admin-delete-comment"
                   onClick={() => onAdminDelete(id)}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-danger transition-colors hover:bg-[var(--color-danger-soft)]"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs font-medium text-danger transition-colors hover:bg-[var(--color-danger-soft)]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   管理员删评
@@ -546,7 +545,7 @@ function TopLevelCommentItem({
                     type="button"
                     data-testid="admin-ban-comment-author"
                     onClick={() => onAdminBan(comment.authorId ?? '', nick)}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-danger transition-colors hover:bg-[var(--color-danger-soft)]"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs font-medium text-danger transition-colors hover:bg-[var(--color-danger-soft)]"
                   >
                     <ShieldBan className="h-3.5 w-3.5" />
                     封禁
@@ -556,7 +555,6 @@ function TopLevelCommentItem({
             )}
           </div>
 
-          {/* 回复输入框 */}
           {replyOpen && (
             <div className="pt-2">
               <CommentComposer
@@ -583,14 +581,13 @@ function TopLevelCommentItem({
         </div>
       )}
 
-      {/* 展开 / 收起二级回复 */}
       {replyCount > 0 && (
-        <div className="mt-3 border-t border-[var(--border-glass)] pt-2.5">
+        <div className="mt-3 border-t border-[var(--line)] pt-2.5">
           <button
             type="button"
             data-testid="btn-expand-replies"
             onClick={onToggleExpand}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold text-primary transition-colors hover:bg-[var(--color-primary-soft)]"
+            className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-xs font-semibold text-primary transition-colors hover:underline"
           >
             {expanded ? (
               <>
@@ -662,14 +659,14 @@ function ReplyList({
   const { data: users } = useUserSummaries(userIds)
 
   const targets = useMemo(
-    () => replies.map((r) => `COMMENT:${r.id ?? ''}`).filter((t) => t !== 'COMMENT:'),
+    () => replies.map((r) => `comment:${r.id ?? ''}`).filter((t) => t !== 'comment:'),
     [replies],
   )
   const { data: states } = useInteractionStates(targets, isAuth)
   const likedSet = useMemo(() => {
     const s = new Set<string>()
     for (const st of states ?? []) {
-      if (st.targetType === 'COMMENT' && st.liked && st.targetId) s.add(st.targetId)
+      if (st.targetType === 'comment' && st.liked && st.targetId) s.add(st.targetId)
     }
     return s
   }, [states])
@@ -677,14 +674,14 @@ function ReplyList({
   if (repliesQuery.isPending) {
     return (
       <div className="mt-2.5 space-y-2 pl-4">
-        <Skeleton className="h-14 w-full rounded-xl" />
+        <Skeleton className="h-14 w-full" />
       </div>
     )
   }
 
   return (
-    <div className="mt-2.5 space-y-2.5 border-l-2 border-[rgba(var(--accent-rgb),0.28)] pl-4">
-      <ul data-testid="reply-list" className="m-0 list-none space-y-2.5 p-0">
+    <div className="mt-3 space-y-2.5 border-l-2 border-[var(--accent)] pl-4">
+      <ul data-testid="reply-list" className="m-0 list-none space-y-2 p-0">
         {replies.map((r) => {
           const rid = r.id ?? ''
           const author = pickAuthor(users, r.authorId)
@@ -692,7 +689,9 @@ function ReplyList({
           const nick = author?.nickname ?? '已注销用户'
           const isOwner = Boolean(meId && meId === r.authorId)
           const isPostAuthor = Boolean(postAuthorId && postAuthorId === r.authorId)
-          const showReplyTo = Boolean(r.replyToCommentId && r.replyToCommentId !== rootCommentId && replyToUser)
+          const showReplyTo = Boolean(
+            r.replyToCommentId && r.replyToCommentId !== rootCommentId && replyToUser,
+          )
 
           return (
             <li
@@ -700,23 +699,23 @@ function ReplyList({
               id={`comment-${rid}`}
               data-testid="reply-item"
               className={cn(
-                'rounded-xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-3 transition-all',
+                'border border-[var(--line)] bg-[var(--bg-input)] p-3 transition-colors',
                 highlightedId === rid && 'comment-anchor-flash',
               )}
             >
               {r.deleted ? (
-                <p data-testid="reply-deleted" className="text-xs italic text-muted-foreground">
+                <p data-testid="reply-deleted" className="font-mono text-xs italic text-muted-foreground">
                   该回复已删除
                 </p>
               ) : (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       {r.authorId ? (
                         <Link
                           to={`/u/${encodeURIComponent(r.authorId)}`}
                           data-testid="reply-author-link"
-                          className="inline-flex items-center gap-1.5 group"
+                          className="group inline-flex items-center gap-1.5"
                         >
                           <Avatar name={nick} src={author?.avatarUrl} size="xs" />
                           <span
@@ -738,7 +737,7 @@ function ReplyList({
                         </span>
                       )}
                     </div>
-                    <span className="tabular-nums shrink-0 text-[11px] text-muted-foreground">
+                    <span className="tabular-nums shrink-0 font-mono text-[10px] text-muted-foreground">
                       {relativeTime(r.createdAt)}
                     </span>
                   </div>
@@ -752,7 +751,7 @@ function ReplyList({
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     <LikeButton
-                      targetType="COMMENT"
+                      targetType="comment"
                       targetId={rid}
                       liked={likedSet.has(rid)}
                       count={r.likeCount ?? 0}
@@ -764,7 +763,7 @@ function ReplyList({
                         type="button"
                         data-testid="btn-reply-to-reply"
                         onClick={() => setReplyTarget({ commentId: rid, nickname: nick })}
-                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2 text-xs text-muted-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs text-muted-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
                       >
                         <CornerDownRight className="h-3 w-3" />
                         回复
@@ -776,7 +775,7 @@ function ReplyList({
                         type="button"
                         data-testid="btn-delete-reply"
                         onClick={() => onSelfDelete(rid)}
-                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2 text-xs text-muted-foreground hover:text-danger"
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs text-muted-foreground hover:text-danger"
                       >
                         <Trash2 className="h-3 w-3" />
                         删除
@@ -789,7 +788,7 @@ function ReplyList({
                           type="button"
                           data-testid="admin-delete-reply"
                           onClick={() => onAdminDelete(rid)}
-                          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2 text-xs text-danger hover:bg-[var(--color-danger-soft)]"
+                          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs text-danger hover:bg-[var(--color-danger-soft)]"
                         >
                           <Trash2 className="h-3 w-3" />
                           删评
@@ -799,7 +798,7 @@ function ReplyList({
                             type="button"
                             data-testid="admin-ban-comment-author"
                             onClick={() => onAdminBan(r.authorId ?? '', nick)}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xl px-2 text-xs text-danger hover:bg-[var(--color-danger-soft)]"
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs text-danger hover:bg-[var(--color-danger-soft)]"
                           >
                             <ShieldBan className="h-3 w-3" />
                             封禁

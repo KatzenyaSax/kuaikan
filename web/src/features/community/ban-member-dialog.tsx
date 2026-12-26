@@ -75,8 +75,10 @@ export function BanMemberDialog({
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-2">
-          <p className="text-xs font-semibold text-secondary-foreground">封禁时长</p>
-          <div className="grid grid-cols-4 gap-2">
+          <p className="font-mono text-[11px] font-semibold tracking-wider text-secondary-foreground uppercase">
+            封禁时长
+          </p>
+          <div className="hairline-grid grid-cols-4">
             {DURATIONS.map((d) => {
               const active = d.key === durationKey
               return (
@@ -86,10 +88,10 @@ export function BanMemberDialog({
                   data-testid={`ban-duration-${d.key}`}
                   onClick={() => setDurationKey(d.key)}
                   className={cn(
-                    'cursor-pointer rounded-xl border py-2 text-xs font-semibold transition-all',
+                    'cursor-pointer py-2 font-mono text-xs font-bold transition-colors',
                     active
-                      ? 'border-danger/60 bg-danger text-white shadow-md'
-                      : 'border-[var(--border-glass-strong)] bg-[var(--bg-input)] text-secondary-foreground hover:text-foreground',
+                      ? 'bg-danger text-white'
+                      : 'bg-[var(--bg-surface)] text-secondary-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground',
                   )}
                 >
                   {d.label}
@@ -103,7 +105,7 @@ export function BanMemberDialog({
           label="封禁原因（可选，对外可见）"
           htmlFor="ban-reason-input"
           right={
-            <span className="tabular-nums text-[11px] text-muted-foreground">
+            <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
               {reason.length} / 200
             </span>
           }
@@ -122,13 +124,13 @@ export function BanMemberDialog({
         {error && (
           <p
             data-testid="ban-error"
-            className="rounded-xl border border-danger/35 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
+            className="border border-danger/45 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
           >
             {error}
           </p>
         )}
 
-        <div className="flex justify-end gap-2.5 pt-2">
+        <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose} disabled={ban.isPending}>
             取消
           </Button>

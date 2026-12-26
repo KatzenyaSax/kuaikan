@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Crown,
   Search,
-  Settings,
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
@@ -27,7 +26,6 @@ import { ConfirmDialog } from '@/features/community/dialog'
 import { pickAuthor, useUserSummaries } from '@/features/content/api'
 import { ApiError } from '@/shared/api/api-error'
 import { Avatar } from '@/shared/ui/avatar'
-import { LuminousIcon } from '@/shared/ui/brand-mark'
 import { Button } from '@/shared/ui/button'
 import { Card } from '@/shared/ui/card'
 import { Empty } from '@/shared/ui/empty'
@@ -56,8 +54,8 @@ export function CommunityManagePage() {
   if (detail.isPending || myStatus.isPending) {
     return (
       <div className="mx-auto max-w-4xl space-y-4">
-        <Skeleton className="h-16 w-64 rounded-2xl" />
-        <Skeleton className="h-72 w-full rounded-3xl" />
+        <Skeleton className="h-16 w-64" />
+        <Skeleton className="h-72 w-full" />
       </div>
     )
   }
@@ -69,10 +67,7 @@ export function CommunityManagePage() {
           title="无法加载社群管理台"
           description={detail.error instanceof ApiError ? detail.error.message : '社群不存在或请求失败。'}
           action={
-            <Link
-              to="/"
-              className="btn-aurora inline-flex h-10 items-center rounded-xl px-5 text-sm font-semibold"
-            >
+            <Link to="/" className="btn-signal inline-flex h-10 items-center px-5 text-sm">
               返回首页
             </Link>
           }
@@ -92,7 +87,7 @@ export function CommunityManagePage() {
             <Link
               to={`/c/${encodeURIComponent(communityName)}`}
               data-testid="manage-back-link"
-              className="btn-aurora inline-flex h-10 items-center gap-1.5 rounded-xl px-5 text-sm font-semibold"
+              className="btn-signal inline-flex h-10 items-center gap-1.5 px-5 text-sm"
             >
               <ArrowLeft className="h-4 w-4" />
               返回「{detail.data.name}」
@@ -105,26 +100,24 @@ export function CommunityManagePage() {
 
   return (
     <div data-testid="community-manage-page" className="mx-auto max-w-4xl space-y-6">
-      <div className="space-y-4">
+      <header className="space-y-4 border-b border-[var(--line)] pb-5">
         <Link
           to={`/c/${encodeURIComponent(communityName)}`}
           data-testid="manage-back-link"
-          className="glass-panel inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-secondary-foreground transition-colors hover:border-[rgba(var(--accent-rgb),0.45)] hover:text-foreground"
+          className="inline-flex items-center gap-1.5 border border-[var(--line-strong)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-xs font-semibold text-secondary-foreground transition-colors hover:border-[var(--accent)] hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5 text-primary" />
           返回「{detail.data.name}」
         </Link>
 
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <LuminousIcon
-              size="lg"
-              gradient="linear-gradient(135deg, #F59E0B, #FB7185)"
-            >
-              <Settings className="h-6 w-6" />
-            </LuminousIcon>
-            <h1 className="font-display text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">
-              {detail.data.name} · <span className="text-aurora">管理社群</span>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <span className="signal-kicker">
+              <span className="h-2 w-2 bg-warning" />
+              社群事务
+            </span>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              {detail.data.name} · 管理社群
             </h1>
           </div>
 
@@ -138,7 +131,7 @@ export function CommunityManagePage() {
             ]}
           />
         </div>
-      </div>
+      </header>
 
       {tab === 'info' && <InfoTab key={detail.data.id} community={detail.data} />}
       {tab === 'bans' && <BansAndMembersTab communityName={detail.data.name ?? communityName} />}
@@ -185,15 +178,13 @@ function InfoTab({ community }: { community: CommunityDetail }) {
   }
 
   return (
-    <Card padding="lg" className="rounded-3xl">
+    <Card padding="lg">
       <form onSubmit={handleSubmit} className="space-y-5">
-        <div className="flex items-center gap-4 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-4">
+        <div className="flex items-center gap-4 border border-[var(--line)] bg-[var(--bg-input)] p-4">
           <Avatar
             name={name}
             src={avatarValid ? avatarUrl.trim() || null : null}
             size="lg"
-            shape="rounded"
-            ring
           />
           <div className="min-w-0">
             <p className="font-display text-base font-bold text-foreground">{name}</p>
@@ -206,7 +197,7 @@ function InfoTab({ community }: { community: CommunityDetail }) {
         <Field
           label="社群头像链接（可选）"
           htmlFor="manage-avatar"
-          hint="仅支持 http:// 或 https:// 外链，留空将使用专属极光渐变头像"
+          hint="仅支持 http:// 或 https:// 外链，留空将使用社群名称首字"
         >
           <Input
             id="manage-avatar"
@@ -230,7 +221,7 @@ function InfoTab({ community }: { community: CommunityDetail }) {
           label="社群简介"
           htmlFor="manage-desc"
           right={
-            <span className="tabular-nums text-[11px] text-muted-foreground">
+            <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
               {description.length} / 500
             </span>
           }
@@ -253,7 +244,7 @@ function InfoTab({ community }: { community: CommunityDetail }) {
           label="社群公告"
           htmlFor="manage-announcement"
           right={
-            <span className="tabular-nums text-[11px] text-muted-foreground">
+            <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
               {announcement.length} / 1000
             </span>
           }
@@ -275,7 +266,7 @@ function InfoTab({ community }: { community: CommunityDetail }) {
         {error && (
           <p
             data-testid="manage-info-error"
-            className="rounded-xl border border-danger/35 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
+            className="border border-danger/45 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
           >
             {error}
           </p>
@@ -284,7 +275,7 @@ function InfoTab({ community }: { community: CommunityDetail }) {
         {savedNotice && (
           <p
             data-testid="manage-info-saved"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-success/35 bg-[var(--color-success-soft)] px-3.5 py-2.5 text-xs font-semibold text-success"
+            className="inline-flex items-center gap-1.5 border border-success/45 bg-[var(--color-success-soft)] px-3.5 py-2.5 text-xs font-semibold text-success"
           >
             <CheckCircle2 className="h-4 w-4" />
             社群信息已保存并记入编年史
@@ -343,19 +334,16 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
 
   return (
     <div className="space-y-6">
-      {/* 生效中的封禁名单 */}
-      <Card padding="md" className="rounded-3xl space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <ShieldBan className="h-4 w-4 text-danger" />
-            <h2 className="font-display text-base font-bold text-foreground">
-              生效中的封禁名单 ({String(banItems.length)})
-            </h2>
-          </div>
+      <Card padding="md" className="space-y-4">
+        <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
+          <ShieldBan className="h-4 w-4 text-danger" />
+          <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
+            生效中的封禁名单 ({String(banItems.length)})
+          </h2>
         </div>
 
         {bans.isPending ? (
-          <Skeleton className="h-20 w-full rounded-2xl" />
+          <Skeleton className="h-20 w-full" />
         ) : bans.isError ? (
           <p data-testid="ban-list-error" className="text-xs text-danger">
             封禁名单加载失败，请刷新重试。
@@ -363,12 +351,12 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
         ) : banItems.length === 0 ? (
           <div
             data-testid="ban-list"
-            className="rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-4 py-6 text-center text-xs text-muted-foreground"
+            className="border border-dashed border-[var(--line)] bg-[var(--bg-input)] px-4 py-6 text-center text-xs text-muted-foreground"
           >
             当前没有生效中的封禁记录，社群秩序良好。
           </div>
         ) : (
-          <div data-testid="ban-list" className="space-y-2.5">
+          <div data-testid="ban-list" className="divide-y divide-[var(--line)] border border-danger/35">
             {banItems.map((b) => {
               const u = pickAuthor(users, b.userId)
               const nick = u?.nickname ?? `用户 #${(b.userId ?? '').slice(-4)}`
@@ -376,13 +364,13 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
                 <div
                   key={b.userId}
                   data-testid="ban-item"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-danger/25 bg-[var(--bg-input)] p-3.5"
+                  className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-input)] p-3.5"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex min-w-0 items-center gap-3">
                     <Avatar name={nick} src={u?.avatarUrl} size="sm" />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-foreground">{nick}</p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="font-mono text-[11px] text-muted-foreground">
                         {b.reason ? `原因：${b.reason} · ` : ''}
                         {b.expiresAt ? `到期：${absoluteDateTime(b.expiresAt)}` : '永久封禁'}
                       </p>
@@ -405,12 +393,11 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
         )}
       </Card>
 
-      {/* 在社成员名单 */}
-      <Card padding="md" className="rounded-3xl space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <Card padding="md" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-primary" />
-            <h2 className="font-display text-base font-bold text-foreground">
+            <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
               社群成员 ({String(memberItems.length)})
             </h2>
           </div>
@@ -422,7 +409,7 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="按昵称或 ID 筛选…"
-              className="h-9 pl-8 text-xs"
+              className="h-8 pl-8 text-xs"
             />
           </div>
         </div>
@@ -430,7 +417,7 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
         {members.isPending ? (
           <div className="space-y-2">
             {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="h-14 w-full rounded-2xl" />
+              <Skeleton key={i} className="h-14 w-full" />
             ))}
           </div>
         ) : members.isError ? (
@@ -438,7 +425,7 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
             成员名单加载失败。
           </p>
         ) : (
-          <div data-testid="member-list" className="space-y-2">
+          <div data-testid="member-list" className="divide-y divide-[var(--line)] border border-[var(--line)]">
             {filteredMembers.map((m) => {
               const u = pickAuthor(users, m.userId)
               const nick = u?.nickname ?? `用户 #${(m.userId ?? '').slice(-4)}`
@@ -446,15 +433,15 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
                 <div
                   key={m.userId}
                   data-testid="member-item"
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-3.5 py-3"
+                  className="flex items-center justify-between gap-3 bg-[var(--bg-input)] px-3.5 py-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex min-w-0 items-center gap-3">
                     <Avatar name={nick} src={u?.avatarUrl} size="sm" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <Link
                           to={`/u/${encodeURIComponent(m.userId ?? '')}`}
-                          className="truncate text-sm font-semibold text-foreground hover:text-primary"
+                          className="truncate text-sm font-bold text-foreground hover:text-primary"
                         >
                           {nick}
                         </Link>
@@ -465,8 +452,8 @@ function BansAndMembersTab({ communityName }: { communityName: string }) {
                           </Pill>
                         )}
                       </div>
-                      <p className="tabular-nums text-[11px] text-muted-foreground">
-                        加入于 {absoluteDate(m.joinedAt)}
+                      <p className="tabular-nums font-mono text-[10px] text-muted-foreground">
+                        JOINED {absoluteDate(m.joinedAt)}
                       </p>
                     </div>
                   </div>
@@ -549,11 +536,13 @@ function TransferTab({ communityName }: { communityName: string }) {
   }
 
   return (
-    <Card padding="md" className="rounded-3xl space-y-5">
-      <div className="space-y-1">
+    <Card padding="md" className="space-y-5">
+      <div className="space-y-1 border-b border-[var(--line)] pb-3">
         <div className="flex items-center gap-2">
           <ArrowRightLeft className="h-4 w-4 text-warning" />
-          <h2 className="font-display text-base font-bold text-foreground">转让社群管理员</h2>
+          <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
+            转让社群管理员
+          </h2>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
           只能将管理员身份转让给本社群在社成员。转让立即生效，你将降为普通成员（此后可自由退出社群），本次交接将永久记入历代管理员脉络。
@@ -561,7 +550,7 @@ function TransferTab({ communityName }: { communityName: string }) {
       </div>
 
       {members.isPending ? (
-        <Skeleton className="h-24 w-full rounded-2xl" />
+        <Skeleton className="h-24 w-full" />
       ) : members.isError ? (
         <p data-testid="transfer-error" className="text-xs text-danger">
           成员名单加载失败。
@@ -572,7 +561,10 @@ function TransferTab({ communityName }: { communityName: string }) {
           description="目前社群中除了你之外还没有其他在社成员。"
         />
       ) : (
-        <div data-testid="transfer-candidate-list" className="space-y-2">
+        <div
+          data-testid="transfer-candidate-list"
+          className="divide-y divide-[var(--line)] border border-[var(--line)]"
+        >
           {candidates.map((m) => {
             const u = pickAuthor(users, m.userId)
             const nick = u?.nickname ?? `用户 #${(m.userId ?? '').slice(-4)}`
@@ -581,18 +573,18 @@ function TransferTab({ communityName }: { communityName: string }) {
               <div
                 key={m.userId}
                 data-testid="transfer-member-item"
-                className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition-all ${
+                className={
                   active
-                    ? 'border-warning/50 bg-[var(--color-warning-soft)]'
-                    : 'border-[var(--border-glass)] bg-[var(--bg-input)]'
-                }`}
+                    ? 'flex items-center justify-between gap-3 bg-[var(--color-warning-soft)] p-3.5'
+                    : 'flex items-center justify-between gap-3 bg-[var(--bg-input)] p-3.5'
+                }
               >
-                <div className="flex items-center gap-3 min-w-0">
+                <div className="flex min-w-0 items-center gap-3">
                   <Avatar name={nick} src={u?.avatarUrl} size="sm" />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-foreground">{nick}</p>
-                    <p className="tabular-nums text-[11px] text-muted-foreground">
-                      加入于 {absoluteDate(m.joinedAt)}
+                    <p className="tabular-nums font-mono text-[10px] text-muted-foreground">
+                      JOINED {absoluteDate(m.joinedAt)}
                     </p>
                   </div>
                 </div>

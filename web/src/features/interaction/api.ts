@@ -2,8 +2,11 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { api } from '@/shared/api/client'
 import type { OkData, RequestBody } from '@/shared/api/typed'
 
+export type InteractionTargetType = 'post' | 'comment'
 export type InteractionState = OkData<'interactionStates'>[number]
-export type TargetBody = RequestBody<'likeTarget'>
+export type TargetBody = Omit<RequestBody<'likeTarget'>, 'targetType'> & {
+  targetType: InteractionTargetType
+}
 
 /** 「我的收藏」列表项：只有帖子 id 与收藏时间（帖子摘要由 content 的 batch 补） */
 export type FavoriteItem = NonNullable<OkData<'listMyFavorites'>['items']>[number]

@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, Loader2, Lock, Sparkles, X } from 'lucide-react'
+import type { ActionProposalView, ActionResultBody } from '@/features/ai/api'
 import { useSession } from '@/features/auth/session'
 import { useUpdateProfile } from '@/features/auth/session-api'
 import { useMyCommunities } from '@/features/community/api'
-import type { ActionProposalView, ActionResultBody } from '@/features/ai/api'
 import { ApiError } from '@/shared/api/api-error'
 import { api } from '@/shared/api/client'
 import { Button } from '@/shared/ui/button'
@@ -69,12 +69,10 @@ export function ActionCard({
   const [busy, setBusy] = useState(false)
   const [errMsg, setErrMsg] = useState<string | null>(null)
 
-  // CREATE_POST 可编辑字段
   const [communityId, setCommunityId] = useState(() => String(payload['communityId'] ?? ''))
   const [title, setTitle] = useState(() => String(payload['title'] ?? ''))
   const [body, setBody] = useState(() => String(payload['body'] ?? ''))
 
-  // FAVORITE_POSTS 可逐条勾选
   const favItems: FavoritePayloadItem[] = Array.isArray(payload['items'])
     ? (payload['items'] as FavoritePayloadItem[])
     : []
@@ -86,7 +84,6 @@ export function ActionCard({
     return init
   })
 
-  // UPDATE_AVATAR / SAVE_PROFILE_ENTRY
   const [profileCategory, setProfileCategory] = useState(() =>
     String(payload['category'] ?? 'PREFERENCE'),
   )
@@ -131,9 +128,7 @@ export function ActionCard({
           break
         }
         case 'FAVORITE_POSTS': {
-          const picked = favItems
-            .map((i) => i.postId)
-            .filter((id) => selectedPostIds[id])
+          const picked = favItems.map((i) => i.postId).filter((id) => selectedPostIds[id])
           if (picked.length === 0) {
             setErrMsg('请至少勾选一篇帖子')
             setBusy(false)
@@ -230,17 +225,17 @@ export function ActionCard({
     <div
       data-testid="ai-action-card"
       data-action-type={action.type}
-      className="space-y-2.5 rounded-2xl border border-[rgba(var(--accent-rgb),0.35)] bg-[var(--bg-surface)] p-3 text-xs"
+      className="space-y-2.5 border border-[var(--accent)] bg-[var(--bg-input)] p-3 text-xs"
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-foreground">
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-primary-soft)] px-2 py-0.5 text-[10px] font-bold text-primary">
+        <div className="flex items-center gap-1.5 font-bold text-foreground">
+          <span className="inline-flex items-center gap-1 bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-fg)]">
             <Sparkles className="h-2.5 w-2.5" />
-            AI 提议
+            ACTION
           </span>
           <span>{actionTitle(action.type)}</span>
         </div>
-        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+        <span className={`px-1.5 py-0.5 font-mono text-[10px] font-bold ${badge.cls}`}>
           {badge.label}
         </span>
       </div>
@@ -251,7 +246,7 @@ export function ActionCard({
             value={communityId}
             disabled={!isProposed || busy}
             onChange={(e) => setCommunityId(e.target.value)}
-            className="w-full rounded-xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-foreground"
+            className="w-full border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-foreground"
             data-testid="ai-action-post-community"
           >
             {communityOptions.map((c) => (
@@ -282,11 +277,11 @@ export function ActionCard({
       )}
 
       {action.type === 'FAVORITE_POSTS' && (
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           {favItems.map((item) => (
             <label
               key={item.postId}
-              className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-2.5 py-1.5"
+              className="flex cursor-pointer items-center gap-2 border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-1.5"
             >
               <input
                 type="checkbox"
@@ -300,7 +295,7 @@ export function ActionCard({
                 {item.title ?? `帖子 #${item.postId}`}
               </span>
               {item.communityName && (
-                <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
                   #{item.communityName}
                 </span>
               )}
@@ -310,27 +305,27 @@ export function ActionCard({
       )}
 
       {action.type === 'FOLLOW_USER' && (
-        <div className="rounded-xl bg-[var(--bg-input)] px-2.5 py-2 text-secondary-foreground">
+        <div className="border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-2 text-secondary-foreground">
           目标作者：<strong className="text-foreground">{String(payload['targetNickname'] ?? '')}</strong>{' '}
-          <span className="text-muted-foreground">(#{String(payload['targetUserId'] ?? '')})</span>
+          <span className="font-mono text-muted-foreground">(#{String(payload['targetUserId'] ?? '')})</span>
         </div>
       )}
 
       {action.type === 'JOIN_COMMUNITY' && (
-        <div className="rounded-xl bg-[var(--bg-input)] px-2.5 py-2 text-secondary-foreground">
+        <div className="border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-2 text-secondary-foreground">
           目标社群：<strong className="text-foreground">#{String(payload['communityName'] ?? '')}</strong>
         </div>
       )}
 
       {action.type === 'UPDATE_NICKNAME' && (
-        <div className="rounded-xl bg-[var(--bg-input)] px-2.5 py-2 text-secondary-foreground">
+        <div className="border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-2 text-secondary-foreground">
           <span>{user?.nickname ?? '当前昵称'}</span> →{' '}
           <strong className="text-foreground">{String(payload['nickname'] ?? '')}</strong>
         </div>
       )}
 
       {action.type === 'UPDATE_AVATAR' && (
-        <div className="space-y-1 rounded-xl bg-[var(--bg-input)] px-2.5 py-2 text-secondary-foreground break-all">
+        <div className="space-y-1 border border-[var(--line)] bg-[var(--bg-surface)] px-2.5 py-2 text-secondary-foreground break-all">
           <div>当前：{user?.avatarUrl || '未设置'}</div>
           <div>
             变更为：<strong className="text-foreground">{String(payload['avatarUrl'] ?? '') || '清空头像'}</strong>
@@ -345,7 +340,7 @@ export function ActionCard({
             disabled={!isProposed || busy}
             onChange={(e) => setProfileCategory(e.target.value)}
             data-testid="ai-action-profile-category"
-            className="w-full rounded-xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-foreground"
+            className="w-full border border-[var(--line-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-foreground"
           >
             <option value="IDENTITY">身份背景</option>
             <option value="PREFERENCE">技术与偏好</option>
@@ -371,7 +366,7 @@ export function ActionCard({
       {errMsg && <p className="text-[11px] font-medium text-danger">{errMsg}</p>}
 
       {isProposed && (
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex items-center justify-end gap-1.5 pt-1">
           <Button
             type="button"
             variant="ghost"

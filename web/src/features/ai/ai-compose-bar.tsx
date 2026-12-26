@@ -77,7 +77,7 @@ export function AiComposeBar({
   return (
     <div className="space-y-2" data-testid={`ai-compose-bar-${variant}`}>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary">
+        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold tracking-wider text-primary uppercase">
           <Sparkles className="h-3 w-3" />
           AI 帮写
         </span>
@@ -88,7 +88,7 @@ export function AiComposeBar({
             disabled={busy}
             data-testid={`btn-ai-compose-${opt.mode.toLowerCase()}`}
             onClick={() => void run(opt.mode)}
-            className="cursor-pointer rounded-full border border-[var(--border-glass)] bg-[var(--bg-input)] px-2.5 py-1 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-[rgba(var(--accent-rgb),0.45)] hover:text-foreground disabled:opacity-50"
+            className="cursor-pointer border border-[var(--line-strong)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] font-semibold text-secondary-foreground transition-colors hover:border-[var(--accent)] hover:text-foreground disabled:opacity-50"
           >
             {opt.label}
           </button>
@@ -98,12 +98,12 @@ export function AiComposeBar({
       {(preview !== null || error) && (
         <div
           data-testid="ai-compose-preview"
-          className="space-y-2 rounded-2xl border border-[rgba(var(--accent-rgb),0.3)] bg-[var(--bg-input)] p-3 text-xs"
+          className="space-y-2 border border-[var(--accent)] bg-[var(--bg-input)] p-3 text-xs"
         >
           {busy && (
-            <div className="inline-flex items-center gap-1.5 text-[11px] text-primary">
+            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-primary">
               <Loader2 className="h-3 w-3 animate-spin" />
-              正在生成建议…
+              生成中…
             </div>
           )}
           {preview && (

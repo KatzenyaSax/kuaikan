@@ -1,12 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import {
-  ArrowRight,
-  Edit3,
-  Layers,
-  UserCheck,
-  Users,
-} from 'lucide-react'
+import { ArrowUpRight, Edit3, Layers, UserCheck, Users } from 'lucide-react'
 import { useSession } from '@/features/auth/session'
 import { useUserCommunities } from '@/features/community/api'
 import { useAuthorPosts } from '@/features/content/api'
@@ -20,7 +14,6 @@ import {
 } from '@/features/social/api'
 import { FollowButton } from '@/features/social/follow-button'
 import { ApiError } from '@/shared/api/api-error'
-import { getCommunityChroma, getUserChroma } from '@/shared/theme/community-chroma'
 import { Avatar } from '@/shared/ui/avatar'
 import { Button } from '@/shared/ui/button'
 import { Card } from '@/shared/ui/card'
@@ -46,8 +39,8 @@ export function UserProfilePage() {
   if (profileQuery.isPending) {
     return (
       <div className="mx-auto max-w-4xl space-y-5">
-        <Skeleton className="h-52 w-full rounded-3xl" />
-        <Skeleton className="h-64 w-full rounded-3xl" />
+        <Skeleton className="h-44 w-full" />
+        <Skeleton className="h-64 w-full" />
       </div>
     )
   }
@@ -63,10 +56,7 @@ export function UserProfilePage() {
               : '该用户主页暂时不可访问。'
           }
           action={
-            <Link
-              to="/"
-              className="btn-aurora inline-flex h-10 items-center rounded-xl px-5 text-sm font-semibold"
-            >
+            <Link to="/" className="btn-signal inline-flex h-10 items-center px-5 text-sm">
               返回首页
             </Link>
           }
@@ -77,7 +67,6 @@ export function UserProfilePage() {
 
   const p = profileQuery.data
   const nick = p.nickname ?? '未命名用户'
-  const chroma = getUserChroma(nick)
   const knownAuthor: UserSummary = {
     userId,
     nickname: nick,
@@ -86,32 +75,20 @@ export function UserProfilePage() {
 
   return (
     <div data-testid="user-profile-page" className="mx-auto max-w-4xl space-y-6">
-      {/* 个人极光名片卡 */}
-      <Card padding="none" className="overflow-hidden rounded-3xl">
-        <div className="relative h-28 w-full" style={{ background: chroma.gradient }}>
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'radial-gradient(circle at 20% 30%, rgba(255,255,255,0.34), transparent 55%)',
-            }}
-          />
-        </div>
-
-        <div className="px-6 pt-4 pb-6">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="flex items-end gap-4">
-              <div className="-mt-14 shrink-0 rounded-full bg-[var(--bg-canvas)] p-1.5 shadow-xl ring-1 ring-[var(--border-glass-strong)]">
-                <Avatar name={nick} src={p.avatarUrl} size="xl" />
-              </div>
-              <div className="min-w-0 pb-0.5">
+      <Card padding="none" className="overflow-hidden">
+        <div className="kicker pt-3">作者档案</div>
+        <div className="py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <Avatar name={nick} src={p.avatarUrl} size="lg" />
+              <div className="min-w-0">
                 <h1
                   data-testid="user-profile-nickname"
-                  className="font-display text-2xl font-extrabold tracking-tight text-foreground"
+                  className="font-display text-2xl font-bold tracking-tight text-foreground"
                 >
                   {nick}
                 </h1>
-                <div className="mt-1 flex items-center gap-4 text-xs text-muted-foreground">
+                <div className="mt-1.5 flex items-center gap-4 font-mono text-xs text-muted-foreground">
                   <button
                     type="button"
                     onClick={() => setTab('following')}
@@ -147,7 +124,7 @@ export function UserProfilePage() {
                 <Link
                   to="/me"
                   data-testid="btn-user-edit-profile"
-                  className="glass-panel inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-foreground transition-colors hover:border-[rgba(var(--accent-rgb),0.5)]"
+                  className="inline-flex h-9 items-center gap-1.5 border border-[var(--line-strong)] bg-[var(--bg-input)] px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-[var(--accent)]"
                 >
                   <Edit3 className="h-3.5 w-3.5 text-primary" />
                   编辑个人资料
@@ -165,7 +142,6 @@ export function UserProfilePage() {
         </div>
       </Card>
 
-      {/* 四类视图弹簧切换 */}
       <div className="flex justify-start overflow-x-auto pb-1">
         <Segmented
           value={tab}
@@ -230,9 +206,11 @@ function UserCommunitiesTab({ userId }: { userId: string }) {
 
   if (comms.isPending) {
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="hairline-grid sm:grid-cols-2">
         {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} className="h-24 w-full rounded-2xl" />
+          <div key={i} className="bg-[var(--bg-surface)] p-4">
+            <Skeleton className="h-16 w-full" />
+          </div>
         ))}
       </div>
     )
@@ -257,34 +235,31 @@ function UserCommunitiesTab({ userId }: { userId: string }) {
   }
 
   return (
-    <div data-testid="user-communities" className="grid gap-3 sm:grid-cols-2">
+    <div
+      data-testid="user-communities"
+      className="grid border-t border-l border-[var(--line)] sm:grid-cols-2"
+    >
       {items.map((c) => {
         const name = c.name ?? ''
-        const chroma = getCommunityChroma(name)
         return (
           <Link
             key={c.id}
             to={`/c/${encodeURIComponent(name)}`}
             data-testid="user-community-item"
-            className="block"
+            className="group relative flex items-center justify-between gap-3 border-r border-b border-[var(--line)] bg-[var(--bg-surface)] p-4 transition-colors hover:bg-[var(--bg-surface-hover)]"
           >
-            <Card padding="none" className="group overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5">
-              <div className="h-1 w-full" style={{ background: chroma.gradient }} />
-              <div className="flex items-center justify-between gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <Avatar name={name} src={c.avatarUrl} size="sm" shape="rounded" />
-                  <div className="min-w-0">
-                    <p className="truncate font-display text-sm font-bold text-foreground group-hover:text-primary">
-                      {name}
-                    </p>
-                    <p className="tabular-nums text-xs text-muted-foreground">
-                      {String(c.memberCount ?? 0)} 位成员
-                    </p>
-                  </div>
-                </div>
-                <ArrowRight className="h-4 w-4 text-muted-foreground group-hover:text-primary" />
+            <div className="flex min-w-0 items-center gap-3">
+              <Avatar name={name} src={c.avatarUrl} size="sm" />
+              <div className="min-w-0">
+                <p className="truncate font-display text-sm font-bold text-foreground group-hover:text-primary">
+                  {name}
+                </p>
+                <p className="tabular-nums font-mono text-[10px] text-muted-foreground">
+                  {String(c.memberCount ?? 0)} 位成员
+                </p>
               </div>
-            </Card>
+            </div>
+            <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-primary" />
           </Link>
         )
       })}
@@ -310,9 +285,9 @@ function UserFollowTab({ userId, kind }: { userId: string; kind: 'following' | '
 
   if (query.isPending) {
     return (
-      <div className="space-y-2.5">
+      <div className="space-y-2">
         {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} className="h-16 w-full rounded-2xl" />
+          <Skeleton key={i} className="h-14 w-full" />
         ))}
       </div>
     )
@@ -337,38 +312,39 @@ function UserFollowTab({ userId, kind }: { userId: string; kind: 'following' | '
   }
 
   return (
-    <div data-testid="user-follow-list" className="space-y-2.5">
+    <div
+      data-testid="user-follow-list"
+      className="divide-y divide-[var(--line)] border border-[var(--line)] bg-[var(--bg-surface)]"
+    >
       {items.map((u) => {
         const uid = u.userId ?? ''
         const nick = u.nickname ?? '已注销用户'
         const st = states?.[uid]
         return (
-          <Card key={uid} padding="sm" className="rounded-2xl">
-            <div className="flex items-center justify-between gap-3">
-              <Link
-                to={`/u/${encodeURIComponent(uid)}`}
-                data-testid="follow-user-link"
-                className="flex min-w-0 items-center gap-3 group"
-              >
-                <Avatar name={nick} src={u.avatarUrl} size="sm" />
-                <span className="truncate font-display text-sm font-bold text-foreground group-hover:text-primary">
-                  {nick}
-                </span>
-              </Link>
-              {uid && (
-                <FollowButton
-                  targetUserId={uid}
-                  following={Boolean(st?.following)}
-                  followedBy={Boolean(st?.followedBy)}
-                />
-              )}
-            </div>
-          </Card>
+          <div key={uid} className="flex items-center justify-between gap-3 px-4 py-3">
+            <Link
+              to={`/u/${encodeURIComponent(uid)}`}
+              data-testid="follow-user-link"
+              className="group flex min-w-0 items-center gap-3"
+            >
+              <Avatar name={nick} src={u.avatarUrl} size="sm" />
+              <span className="truncate font-display text-sm font-bold text-foreground group-hover:text-primary">
+                {nick}
+              </span>
+            </Link>
+            {uid && (
+              <FollowButton
+                targetUserId={uid}
+                following={Boolean(st?.following)}
+                followedBy={Boolean(st?.followedBy)}
+              />
+            )}
+          </div>
         )
       })}
 
       {query.hasNextPage && (
-        <div className="pt-2 text-center">
+        <div className="bg-[var(--bg-input)] p-3 text-center">
           <Button
             variant="secondary"
             size="sm"

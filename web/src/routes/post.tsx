@@ -49,26 +49,26 @@ export function PostPage() {
   const [banDialogOpen, setBanDialogOpen] = useState(false)
 
   const post = postQuery.data
-  const { data: users } = useUserSummaries([post?.authorId])
+  const { data: users, isPending: authorPending } = useUserSummaries([post?.authorId])
   const author = pickAuthor(users, post?.authorId)
 
   const { data: followStates } = useFollowStates([post?.authorId], isAuth)
   const followState = post?.authorId ? followStates?.[post.authorId] : undefined
 
   const { data: interactionStates } = useInteractionStates(
-    postId ? [`POST:${postId}`] : [],
+    postId ? [`post:${postId}`] : [],
     isAuth,
   )
   const postState = interactionStates?.find(
-    (s) => s.targetType === 'POST' && s.targetId === postId,
+    (s) => s.targetType === 'post' && s.targetId === postId,
   )
 
   if (postQuery.isPending) {
     return (
-      <Card padding="lg" className="space-y-4 rounded-3xl">
-        <Skeleton className="h-9 w-3/4 rounded-xl" />
-        <Skeleton className="h-5 w-48 rounded-lg" />
-        <Skeleton className="h-56 w-full rounded-2xl" />
+      <Card padding="lg" className="space-y-4">
+        <Skeleton className="h-9 w-3/4" />
+        <Skeleton className="h-5 w-48" />
+        <Skeleton className="h-56 w-full" />
       </Card>
     )
   }
@@ -122,10 +122,11 @@ export function PostPage() {
 
   return (
     <div data-testid="post-page" className="space-y-6">
-      <Card padding="lg" className="rounded-3xl">
+      <Card padding="none">
         <PostContent
           post={post}
           author={author}
+          authorPending={authorPending}
           followState={followState}
           isAuthor={isAuthor}
           isCommunityAdmin={isCommunityAdmin}
@@ -140,11 +141,11 @@ export function PostPage() {
           }
         />
 
-        {/* 底部发光互动操作坞 */}
-        <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-glass)] pt-5">
-          <div className="flex flex-wrap items-center gap-2.5">
+        {/* 帖子互动 */}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-5">
+          <div className="flex flex-wrap items-center gap-2">
             <LikeButton
-              targetType="POST"
+              targetType="post"
               targetId={postId}
               liked={Boolean(postState?.liked)}
               count={post.likeCount ?? 0}
@@ -158,17 +159,17 @@ export function PostPage() {
               variant="secondary"
               data-testid="btn-share"
               onClick={() => void handleShare()}
-              className="h-10 rounded-xl px-4"
+              className="h-9 px-2"
             >
               {shareCopied ? (
                 <>
-                  <Check className="h-4 w-4 text-success" />
+                  <Check className="h-3.5 w-3.5 text-success" />
                   <span className="text-success">已复制链接</span>
                 </>
               ) : (
                 <>
-                  <Share2 className="h-4 w-4 text-primary" />
-                  <span className="tabular-nums">
+                  <Share2 className="h-3.5 w-3.5 text-primary" />
+                  <span className="tabular-nums font-mono text-xs">
                     分享 {String((post.shareCount ?? 0) + extraShareDelta)}
                   </span>
                 </>
@@ -192,21 +193,19 @@ export function PostPage() {
                   },
                 })
               }}
-              className="h-10 rounded-xl px-4"
+              className="h-9 px-2"
             >
-              <Sparkles className="h-4 w-4 text-primary" />
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
               <span>AI 总结</span>
             </Button>
           </div>
         </div>
       </Card>
 
-      {/* P9.1 跨社群相关帖子（懒加载，无结果或降级静默隐藏） */}
       <Suspense fallback={null}>
         <RelatedPosts postId={postId} />
       </Suspense>
 
-      {/* 两级评论区 */}
       <CommentSection
         postId={postId}
         postAuthorId={post.authorId}
@@ -215,7 +214,6 @@ export function PostPage() {
         isCommunityAdmin={isCommunityAdmin}
       />
 
-      {/* 删除确认弹窗 */}
       <ConfirmDialog
         open={deleteDialogOpen}
         onClose={() => setDeleteDialogOpen(false)}
@@ -230,7 +228,6 @@ export function PostPage() {
         confirmTestId="btn-confirm-delete-post"
       />
 
-      {/* 封禁作者弹窗 */}
       {post.authorId && (
         <BanMemberDialog
           open={banDialogOpen}

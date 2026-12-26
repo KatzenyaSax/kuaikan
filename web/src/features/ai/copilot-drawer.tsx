@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { BookmarkPlus, Check, History, Loader2, Plus, Send, Sparkles, Trash2, X } from 'lucide-react'
+import {
+  BookmarkPlus,
+  Check,
+  History,
+  Loader2,
+  Plus,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { ActionCard } from '@/features/ai/action-card'
+import { useAiStore } from '@/features/ai/ai-store'
 import {
   createConversation,
   createNote,
@@ -18,9 +30,8 @@ import type {
   RetrievalScope,
   UiAiMessage,
 } from '@/features/ai/api'
-import { ActionCard } from '@/features/ai/action-card'
 import { CitationAnswer } from '@/features/ai/citation-renderer'
-import { useAiStore } from '@/features/ai/ai-store'
+import { Inside } from '@/features/rank/edition'
 import { Button } from '@/shared/ui/button'
 import { Sheet } from '@/shared/ui/sheet'
 
@@ -65,8 +76,8 @@ function resolvePageContext(pathname: string): PageContextInfo {
     return { type: 'USER', userId: userMatch[1], label: `用户主页 #${userMatch[1]}` }
   }
 
-  if (pathname === '/') return { type: 'HOME', label: '发现画廊' }
-  if (pathname === '/search') return { type: 'SEARCH', label: '全站搜索' }
+  if (pathname === '/') return { type: 'HOME', label: '头版' }
+  if (pathname === '/search') return { type: 'SEARCH', label: '全站检索' }
   return { type: 'OTHER', label: '当前页面' }
 }
 
@@ -97,6 +108,7 @@ export function CopilotDrawer({
   const [savedNoteIds, setSavedNoteIds] = useState<Record<string, string>>({})
 
   const abortRef = useRef<AbortController | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
 
   const routeCtx = useMemo(() => resolvePageContext(location.pathname), [location.pathname])
@@ -274,7 +286,11 @@ export function CopilotDrawer({
                 setQuota((q) =>
                   q
                     ? { ...q, remaining: meta.quotaRemaining! }
-                    : { dailyLimit: 50, used: 50 - meta.quotaRemaining!, remaining: meta.quotaRemaining! },
+                    : {
+                        dailyLimit: 50,
+                        used: 50 - meta.quotaRemaining!,
+                        remaining: meta.quotaRemaining!,
+                      },
                 )
               }
             },
@@ -351,7 +367,6 @@ export function CopilotDrawer({
     [activeConvId, busy, contextDismissed, effectiveScope, refreshQuotaAndList, routeCtx],
   )
 
-  // 响应帖子页「AI 总结」/ 消息抽屉「AI 速览」预设意图
   useEffect(() => {
     if (!open || !pendingIntent || busy) return
     const intentObj = pendingIntent
@@ -434,21 +449,22 @@ export function CopilotDrawer({
       open={open}
       onClose={onClose}
       testId="copilot-drawer"
-      className="sm:max-w-[420px]"
+      className="sm:max-w-[430px]"
       title={
         <span className="inline-flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-primary" />
-          <span>社区副驾驶</span>
+          <span>问一问</span>
           {quota && (
             <span
               data-testid="ai-quota"
-              className="tabular-nums rounded-full border border-[var(--border-glass)] bg-[var(--bg-input)] px-2 py-0.5 text-[10px] font-semibold text-secondary-foreground"
+              className="tabular-nums border border-[var(--line-strong)] bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-secondary-foreground"
             >
-              今日剩余 {String(quota.remaining)}/{String(quota.dailyLimit)}
+              {String(quota.remaining)}/{String(quota.dailyLimit)}
             </span>
           )}
         </span>
       }
+      subtitle="快看社群 AI 助手"
       headerAction={
         <div className="flex items-center gap-1">
           <Button
@@ -480,21 +496,23 @@ export function CopilotDrawer({
         {historyOpen && (
           <div
             data-testid="ai-history-list"
-            className="max-h-56 space-y-1.5 overflow-y-auto rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-2.5"
+            className="max-h-56 divide-y divide-[var(--line)] overflow-y-auto border border-[var(--line-strong)] bg-[var(--bg-input)]"
           >
-            <div className="px-1 text-[11px] font-semibold text-muted-foreground">历史会话</div>
+            <div className="bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+              历史会话
+            </div>
             {conversations.length === 0 ? (
-              <p className="px-1 py-2 text-xs text-muted-foreground">暂无历史会话</p>
+              <p className="px-3 py-3 text-xs text-muted-foreground">暂无历史会话</p>
             ) : (
               conversations.map((c) => (
                 <div
                   key={c.id}
-                  className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-xs hover:bg-[var(--bg-surface-hover)]"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-[var(--bg-surface-hover)]"
                 >
                   <button
                     type="button"
                     onClick={() => c.id && void selectConversation(c.id)}
-                    className="min-w-0 flex-1 cursor-pointer truncate text-left font-medium text-foreground"
+                    className="min-w-0 flex-1 cursor-pointer truncate text-left font-semibold text-foreground"
                   >
                     {c.title || '新对话'}
                   </button>
@@ -512,17 +530,24 @@ export function CopilotDrawer({
           </div>
         )}
 
-        {/* 对话内容区 */}
+        {/* 对话区 */}
         <div data-testid="ai-messages" className="flex-1 space-y-3 overflow-y-auto pr-0.5">
           {messages.length === 0 ? (
-            <div className="space-y-3 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-4 text-xs text-secondary-foreground">
-              <p className="font-semibold text-foreground">你好，我可以帮你：</p>
-              <ul className="list-disc space-y-1 pl-4">
-                <li>检索站内帖子并带真实引用总结回答</li>
-                <li>快速省流当前帖子与热门评论观点</li>
-                <li>总结未读消息并给出候选回复思路</li>
-                <li>起草发帖/收藏/关注/改资料提议（确认后才执行）</li>
-              </ul>
+            <div className="ask-start">
+              <p className="kicker">提问示例</p>
+              <h2>想了解什么？</h2>
+              {[
+                '社群里有哪些热门讨论？请列出出处。',
+                ...(routeCtx.type === 'POST' ? ['这篇帖子和评论里，大家的分歧在哪？'] : []),
+                '整理我的未读消息，看看哪些需要回复。',
+                '根据我的笔记起草一篇帖子。',
+              ].map((prompt) => (
+                <button key={prompt} type="button" onClick={() => {
+                  setInput(prompt)
+                  inputRef.current?.focus()
+                }}>{prompt}</button>
+              ))}
+              <Inside onNavigate={onClose} />
             </div>
           ) : (
             messages.map((m) => (
@@ -531,8 +556,8 @@ export function CopilotDrawer({
                 data-testid={m.role === 'user' ? 'ai-msg-user' : 'ai-msg-assistant'}
                 className={
                   m.role === 'user'
-                    ? 'ml-8 rounded-2xl bg-[var(--color-primary-soft)] px-3.5 py-2.5 text-sm text-foreground'
-                    : 'mr-2 space-y-2 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-foreground'
+                    ? 'ml-8 border-r-2 border-[var(--accent)] bg-[var(--color-primary-soft)] px-3.5 py-2.5 text-sm text-foreground'
+                    : 'mr-1 space-y-2 border border-[var(--line)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-foreground'
                 }
               >
                 {m.role === 'user' ? (
@@ -542,7 +567,7 @@ export function CopilotDrawer({
                     {m.toolLabel && (
                       <div
                         data-testid="ai-tool-status"
-                        className="inline-flex items-center gap-1.5 text-xs text-primary"
+                        className="inline-flex items-center gap-1.5 font-mono text-xs text-primary"
                       >
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         <span>{m.toolLabel}</span>
@@ -557,7 +582,7 @@ export function CopilotDrawer({
                     ) : (
                       m.streaming &&
                       !m.toolLabel && (
-                        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           思考中…
                         </span>
@@ -571,12 +596,12 @@ export function CopilotDrawer({
                       />
                     ))}
                     {!m.streaming && m.content && (
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-3 border-t border-[var(--line)] pt-2">
                         {savedNoteIds[m.id] ? (
                           <Link
                             to={`/me?tab=notes&noteId=${encodeURIComponent(savedNoteIds[m.id]!)}`}
                             data-testid="ai-saved-note-link"
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-success hover:underline"
+                            className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-success hover:underline"
                           >
                             <Check className="h-3 w-3" />
                             已存入知识库，去查看
@@ -587,7 +612,7 @@ export function CopilotDrawer({
                             disabled={savingNoteMsgId === m.id}
                             data-testid="ai-save-as-note"
                             onClick={() => void handleSaveAsNote(m.id, m.content)}
-                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-secondary-foreground hover:text-primary disabled:opacity-50"
+                            className="inline-flex cursor-pointer items-center gap-1 font-mono text-[11px] font-semibold text-secondary-foreground hover:text-primary disabled:opacity-50"
                           >
                             <BookmarkPlus className="h-3 w-3" />
                             {savingNoteMsgId === m.id ? '保存中…' : '存入知识库'}
@@ -604,9 +629,9 @@ export function CopilotDrawer({
                                 )
                               }
                             }}
-                            className="cursor-pointer text-[11px] font-medium text-primary hover:underline"
+                            className="cursor-pointer font-mono text-[11px] font-semibold text-primary hover:underline"
                           >
-                            填入当前帖子评论框
+                            填入评论框
                           </button>
                         )}
                       </div>
@@ -622,15 +647,15 @@ export function CopilotDrawer({
         {errorBanner && (
           <div
             data-testid="ai-error-banner"
-            className="rounded-xl border border-danger/30 bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-danger"
+            className="border border-danger/45 bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-danger"
           >
             {errorBanner}
           </div>
         )}
 
-        {/* 检索范围切换 + 上下文标签 + 输入区 */}
-        <div className="space-y-2 border-t border-[var(--border-glass)] pt-3">
-          <div className="flex flex-wrap items-center gap-1.5" data-testid="ai-scope-bar">
+        {/* 底部控制区 */}
+        <div className="space-y-2 border-t border-[var(--line)] pt-3">
+          <div className="flex flex-wrap items-center gap-1" data-testid="ai-scope-bar">
             {(
               [
                 { id: 'ALL', label: '全部', testId: 'ai-scope-all', disabled: false },
@@ -654,8 +679,8 @@ export function CopilotDrawer({
                   onClick={() => setRetrievalScope(opt.id)}
                   className={
                     active
-                      ? 'cursor-pointer rounded-full border border-[rgba(var(--accent-rgb),0.45)] bg-[var(--color-primary-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-primary'
-                      : 'cursor-pointer rounded-full border border-[var(--border-glass)] bg-[var(--bg-input)] px-2.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40'
+                      ? 'cursor-pointer border border-[var(--accent)] bg-[var(--accent)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-fg)]'
+                      : 'cursor-pointer border border-[var(--line-strong)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[10px] text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40'
                   }
                 >
                   {opt.label}
@@ -667,9 +692,9 @@ export function CopilotDrawer({
           {!contextDismissed && routeCtx.type !== 'OTHER' && (
             <div
               data-testid="ai-context-pill"
-              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--border-glass)] bg-[var(--bg-input)] px-2.5 py-1 text-[11px] text-secondary-foreground"
+              className="inline-flex max-w-full items-center gap-1.5 border border-[var(--line)] bg-[var(--bg-input)] px-2 py-1 font-mono text-[10px] text-secondary-foreground"
             >
-              <span className="truncate">当前页面：{routeCtx.label}</span>
+              <span className="truncate">{routeCtx.label}</span>
               <button
                 type="button"
                 aria-label="移除页面上下文"
@@ -684,10 +709,11 @@ export function CopilotDrawer({
 
           <form onSubmit={handleSubmit} className="flex items-end gap-2">
             <textarea
+              ref={inputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault()
                   handleSubmit(e)
                 }
@@ -696,20 +722,21 @@ export function CopilotDrawer({
               rows={2}
               disabled={busy}
               data-testid="ai-input"
-              className="flex-1 resize-none rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-[rgba(var(--accent-rgb),0.55)] focus:outline-none"
+              className="flex-1 resize-none border border-[var(--line-strong)] bg-[var(--bg-input)] px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-[var(--accent)] focus:outline-none"
             />
             <Button
               type="submit"
               size="sm"
               disabled={busy || !input.trim()}
+              aria-label="发送问题"
               data-testid="ai-send"
-              className="h-10 rounded-2xl px-3.5"
+              className="h-10 px-3.5"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             </Button>
           </form>
 
-          <p data-testid="ai-privacy-notice" className="text-center text-[10px] text-muted-foreground">
+          <p data-testid="ai-privacy-notice" className="text-center font-mono text-[10px] text-muted-foreground">
             对话内容会发送至第三方模型服务
           </p>
         </div>

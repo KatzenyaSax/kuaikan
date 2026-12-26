@@ -6,15 +6,15 @@ export function NotFoundPage() {
   return (
     <div className="mx-auto max-w-xl py-16">
       <Empty
-        title="404 · 这片星域空无一物"
-        description="你访问的页面可能已被移动、删除，或地址拼写有误。"
+        title="404 · 页面未找到"
+        description="页面可能已移走，请检查地址或返回头版。"
         icon={<Compass className="h-5 w-5" />}
         action={
           <Link
             to="/"
-            className="btn-aurora inline-flex h-10 items-center rounded-xl px-5 text-sm font-semibold"
+            className="btn-signal inline-flex h-10 items-center rounded-[2px] px-5 text-sm"
           >
-            回到发现画廊
+            返回头版
           </Link>
         }
       />

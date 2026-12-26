@@ -17,11 +17,11 @@ export function CommunitySwitcher({ currentName }: { currentName: string }) {
         type="button"
         data-testid="btn-community-switcher"
         onClick={() => setOpen(true)}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-glass-strong)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs font-semibold text-secondary-foreground transition-all hover:border-[rgba(var(--accent-rgb),0.5)] hover:text-foreground"
+        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[2px] border border-[var(--line-strong)] bg-[var(--bg-input)] px-2.5 text-xs font-semibold text-secondary-foreground transition-colors hover:border-[var(--accent)] hover:text-foreground"
       >
         <Layers className="h-3.5 w-3.5 text-primary" />
         <span>切换</span>
-        <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+        <ChevronDown className="h-3 w-3 opacity-70" />
       </button>
 
       <Sheet
@@ -29,8 +29,9 @@ export function CommunitySwitcher({ currentName }: { currentName: string }) {
         onClose={() => setOpen(false)}
         side="left"
         title="切换社群"
+        subtitle={`共 ${String(items.length)} 个社群`}
       >
-        <div className="space-y-2">
+        <div className="divide-y divide-[var(--line)] border border-[var(--line)]">
           {items.map((c) => {
             const name = c.name ?? ''
             const active = name === currentName
@@ -41,17 +42,17 @@ export function CommunitySwitcher({ currentName }: { currentName: string }) {
                 data-testid="community-sheet-item"
                 onClick={() => setOpen(false)}
                 className={cn(
-                  'flex items-center gap-3 rounded-2xl border p-3 transition-all',
+                  'flex items-center gap-3 border-l-[3px] px-3 py-2.5 transition-colors',
                   active
-                    ? 'border-[rgba(var(--accent-rgb),0.55)] bg-[var(--color-primary-soft)]'
-                    : 'border-[var(--border-glass)] bg-[var(--bg-surface)] hover:border-[var(--border-glass-strong)] hover:bg-[var(--bg-surface-hover)]',
+                    ? 'border-[var(--accent)] bg-[var(--bg-surface-hover)]'
+                    : 'border-transparent bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]',
                 )}
               >
-                <Avatar name={name} src={c.avatarUrl} size="sm" shape="rounded" />
+                <Avatar name={name} src={c.avatarUrl} size="sm" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-foreground">{name}</p>
                 </div>
-                <span className="tabular-nums inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <span className="tabular-nums inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
                   <Users className="h-3 w-3" />
                   {String(c.memberCount ?? 0)}
                 </span>

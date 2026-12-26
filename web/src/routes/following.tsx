@@ -1,12 +1,12 @@
+import { Inside } from '@/features/rank/edition'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowRight, ExternalLink, LogIn, Sparkles, Users } from 'lucide-react'
+import { ArrowRight, ExternalLink, LogIn, Users } from 'lucide-react'
 import { useSession } from '@/features/auth/session'
 import { useAuthorPosts, usePostsByAuthors } from '@/features/content/api'
 import { PostFeed } from '@/features/content/post-feed'
 import { useMyFollowing } from '@/features/social/api'
 import { Avatar } from '@/shared/ui/avatar'
-import { LuminousIcon } from '@/shared/ui/brand-mark'
 import { Button } from '@/shared/ui/button'
 import { Card } from '@/shared/ui/card'
 import { Empty } from '@/shared/ui/empty'
@@ -35,22 +35,23 @@ export function FollowingPage() {
 
   if (!isAuth) {
     return (
-      <div data-testid="following-page" className="mx-auto max-w-2xl py-10">
+      <div data-testid="following-page" className="mx-auto max-w-2xl">
         <Empty
           testId="following-login-hint"
-          title="登录以查看你的关注动态"
-          description="关注感兴趣的创作者后，这里将按时间倒序汇聚他们发布的全部最新帖子，并支持按单人筛选。"
+          title="关注动态"
+          description="登录后，按时间浏览你关注的作者发布的帖子。"
           icon={<Users className="h-5 w-5" />}
           action={
             <Link
               to="/login?returnTo=%2Ffollowing"
-              className="btn-aurora inline-flex h-10 items-center gap-2 rounded-xl px-5 text-sm font-semibold"
+              className="btn-signal inline-flex h-10 items-center gap-2 rounded-[2px] px-5 text-sm"
             >
               <LogIn className="h-4 w-4" />
-              立即登录
+              登录
             </Link>
           }
         />
+        <Inside />
       </div>
     )
   }
@@ -60,17 +61,15 @@ export function FollowingPage() {
 
   return (
     <div data-testid="following-page" className="mx-auto max-w-6xl space-y-6">
-      <div className="flex items-center gap-3.5">
-        <LuminousIcon
-          size="lg"
-          gradient="linear-gradient(135deg, #34D399 0%, #06B6D4 100%)"
-        >
-          <Users className="h-6 w-6" />
-        </LuminousIcon>
-          <h1 className="font-display text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">
-            关注<span className="text-aurora">动态</span>
-          </h1>
-      </div>
+      <header className="space-y-1.5 border-b border-[var(--line)] pb-5">
+        <span className="signal-kicker">
+          <span className="h-2 w-2 bg-[var(--accent)]" />
+          我的订阅
+        </span>
+        <h1 className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
+          关注动态
+        </h1>
+      </header>
 
       {myFollowing.isError ? (
         <div data-testid="following-error">
@@ -86,41 +85,37 @@ export function FollowingPage() {
         </div>
       ) : (
         <div className="grid gap-5 lg:grid-cols-12">
-          {/* 左栏：我关注的人 */}
           <aside data-testid="following-left" className="lg:col-span-4">
-            <Card padding="sm" className="sticky top-24 rounded-3xl">
-              <div className="mb-3 flex items-center justify-between px-1">
-                <span className="text-xs font-bold tracking-wider text-muted-foreground uppercase">
-                  关注列表
+            <div className="sticky top-[4.5rem] border border-[var(--line-strong)] bg-[var(--bg-surface)]">
+              <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--bg-input)] px-4 py-2.5 font-mono text-[11px]">
+                <span className="font-bold tracking-widest text-muted-foreground uppercase">
+                  已关注
                 </span>
-                <span className="tabular-nums text-xs font-semibold text-primary">
+                <span className="tabular-nums font-bold text-primary">
                   {String(followingUsers.length)} / 200
                 </span>
               </div>
 
               {myFollowing.isPending ? (
-                <div className="space-y-2">
+                <div className="space-y-2 p-3">
                   {Array.from({ length: 4 }).map((_, i) => (
-                    <Skeleton key={i} className="h-12 w-full rounded-2xl" />
+                    <Skeleton key={i} className="h-11 w-full" />
                   ))}
                 </div>
               ) : (
-                <div className="max-h-[64vh] space-y-1.5 overflow-y-auto pr-1">
+                <div className="max-h-[64vh] divide-y divide-[var(--line)] overflow-y-auto overscroll-contain">
                   <button
                     type="button"
                     onClick={() => setSelectedUserId(null)}
                     className={cn(
-                      'flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold transition-all',
+                      'flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs font-bold transition-colors',
                       selectedUserId === null
-                        ? 'btn-aurora text-white'
-                        : 'border border-transparent text-secondary-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground',
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'text-secondary-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground',
                     )}
                   >
-                    <Sparkles className="h-4 w-4 shrink-0" />
                     <span>全部关注</span>
-                    <span className="tabular-nums ml-auto text-xs opacity-80">
-                      {String(followingUsers.length)}
-                    </span>
+                    <span className="tabular-nums font-mono">{String(followingUsers.length)}</span>
                   </button>
 
                   {followingUsers.map((u) => {
@@ -133,24 +128,23 @@ export function FollowingPage() {
                         data-testid="following-user-item"
                         onClick={() => setSelectedUserId(u.userId ?? null)}
                         className={cn(
-                          'flex w-full cursor-pointer items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-all',
+                          'flex w-full cursor-pointer items-center gap-3 border-l-[3px] px-3.5 py-2.5 text-left transition-colors',
                           active
-                            ? 'border-[rgba(var(--accent-rgb),0.45)] bg-[var(--color-primary-soft)] text-foreground'
+                            ? 'border-[var(--accent)] bg-[var(--bg-surface-hover)] text-foreground'
                             : 'border-transparent text-secondary-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground',
                         )}
                       >
-                        <Avatar name={nick} src={u.avatarUrl} size="sm" ring={active} />
-                        <span className="truncate text-sm font-medium">{nick}</span>
+                        <Avatar name={nick} src={u.avatarUrl} size="sm" />
+                        <span className="truncate text-sm font-semibold">{nick}</span>
                         {active && <ArrowRight className="ml-auto h-3.5 w-3.5 text-primary" />}
                       </button>
                     )
                   })}
                 </div>
               )}
-            </Card>
+            </div>
           </aside>
 
-          {/* 右栏：帖子流 */}
           <section data-testid="following-right" className="space-y-4 lg:col-span-8">
             {followingUsers.length === 0 && !myFollowing.isPending ? (
               <Empty
@@ -159,38 +153,38 @@ export function FollowingPage() {
                 action={
                   <Link
                     to="/"
-                    className="btn-aurora inline-flex h-10 items-center gap-2 rounded-xl px-5 text-sm font-semibold"
+                    className="btn-signal inline-flex h-10 items-center gap-2 rounded-[2px] px-5 text-sm"
                   >
-                    去发现画廊逛逛
+                    去头版逛逛
                   </Link>
                 }
               />
             ) : selectedUser ? (
               <div className="space-y-4">
-                {/* 单人筛选头卡片 */}
                 <Card
                   padding="sm"
                   data-testid="following-user-profile"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl"
+                  className="flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3">
                     <Avatar
                       name={selectedUser.nickname ?? '?'}
                       src={selectedUser.avatarUrl}
                       size="md"
-                      ring
                     />
                     <div>
                       <p className="font-display text-base font-bold text-foreground">
                         {selectedUser.nickname}
                       </p>
-                      <p className="text-xs text-muted-foreground">正在查看 ta 发布的帖子</p>
+                      <p className="font-mono text-[11px] text-muted-foreground">
+                        只看该作者
+                      </p>
                     </div>
                   </div>
                   <Link
                     to={`/u/${encodeURIComponent(selectedUser.userId ?? '')}`}
                     data-testid="following-view-profile"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-glass-strong)] bg-[var(--bg-input)] px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:border-[rgba(var(--accent-rgb),0.5)] hover:text-primary"
+                    className="inline-flex items-center gap-1.5 border border-[var(--line-strong)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-xs font-semibold text-foreground transition-colors hover:border-[var(--accent)] hover:text-primary"
                   >
                     <span>查看 ta 的主页</span>
                     <ExternalLink className="h-3.5 w-3.5" />

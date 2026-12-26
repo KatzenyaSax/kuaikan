@@ -1,8 +1,8 @@
 import { useMemo } from 'react'
 import { Link, useParams } from 'react-router'
-import { useQueryClient } from '@tanstack/react-query'
-import { Clock, MessageSquareText } from 'lucide-react'
-import { prefetchPostDetail, usePostList, useUserSummaries } from '@/features/content/api'
+import { MessageSquareText } from 'lucide-react'
+import { prefetchRoutePath } from '@/app/route-loaders'
+import { usePostList, useUserSummaries } from '@/features/content/api'
 import type { UserSummary } from '@/features/content/api'
 import { Avatar } from '@/shared/ui/avatar'
 import { Button } from '@/shared/ui/button'
@@ -18,15 +18,11 @@ export function PostList({
   communityId: string | undefined
   communityName: string
 }) {
-  const queryClient = useQueryClient()
   const { postId: activePostId } = useParams()
   const { data, isPending, isError, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
     usePostList(communityId)
 
-  const items = useMemo(
-    () => data?.pages.flatMap((p) => p.items ?? []) ?? [],
-    [data],
-  )
+  const items = useMemo(() => data?.pages.flatMap((p) => p.items ?? []) ?? [], [data])
   const authorIds = useMemo(() => items.map((p) => p.authorId), [items])
   const { data: authors, isPending: authorsPending } = useUserSummaries(authorIds)
   const authorById = useMemo(() => {
@@ -39,9 +35,11 @@ export function PostList({
 
   if (isPending) {
     return (
-      <div className="space-y-2.5">
+      <div className="divide-y divide-[var(--line)] border-b border-[var(--line)]">
         {Array.from({ length: 5 }).map((_, i) => (
-          <Skeleton key={i} className="h-20 w-full rounded-2xl" />
+          <div key={i} className="p-3.5">
+            <Skeleton className="h-14 w-full" />
+          </div>
         ))}
       </div>
     )
@@ -74,7 +72,10 @@ export function PostList({
   }
 
   return (
-    <div data-testid="post-list" className="space-y-2">
+    <div
+      data-testid="post-list"
+      className="divide-y divide-[var(--line)] border-b border-[var(--line)]"
+    >
       {items.map((post) => {
         const author = post.authorId ? authorById.get(post.authorId) : undefined
         const nick = author?.nickname ?? (authorsPending ? '…' : '已注销用户')
@@ -86,25 +87,21 @@ export function PostList({
             key={post.id}
             to={href}
             data-testid="post-list-item"
-            onMouseEnter={() => prefetchPostDetail(queryClient, post.id)}
+            onPointerEnter={() => {
+              prefetchRoutePath(href)
+            }}
             className={cn(
-              'group relative block overflow-hidden rounded-2xl border p-3.5 transition-all duration-200',
+              'cv-auto group relative block py-3 transition-colors',
               isActive
-                ? 'border-[rgba(var(--accent-rgb),0.55)] bg-[var(--color-primary-soft)] shadow-md'
-                : 'border-[var(--border-glass)] bg-[var(--bg-surface)] hover:border-[rgba(var(--accent-rgb),0.35)] hover:bg-[var(--bg-surface-hover)]',
+                ? 'bg-[var(--bg-surface-hover)]'
+                : 'hover:bg-[var(--bg-surface-hover)]',
             )}
           >
-            {isActive && (
-              <span
-                className="absolute inset-y-2 left-0 w-1 rounded-r-full"
-                style={{ background: 'var(--accent-gradient)' }}
-              />
-            )}
             <h3
               data-testid="post-list-title"
               className={cn(
-                'line-clamp-2 font-display text-sm font-bold leading-snug transition-colors',
-                isActive ? 'text-foreground' : 'text-foreground group-hover:text-primary',
+                'line-clamp-2 font-display text-[16px] font-semibold leading-snug transition-colors',
+                isActive ? 'text-primary' : 'text-foreground group-hover:text-primary',
               )}
             >
               {post.title}
@@ -114,8 +111,7 @@ export function PostList({
                 <Avatar name={nick} src={author?.avatarUrl} size="xs" />
                 <span className="truncate">{nick}</span>
               </span>
-              <span className="tabular-nums inline-flex shrink-0 items-center gap-1">
-                <Clock className="h-3 w-3 opacity-70" />
+              <span className="tabular-nums shrink-0 font-mono text-[10px]">
                 {relativeTime(post.createdAt)}
               </span>
             </div>
@@ -124,7 +120,7 @@ export function PostList({
       })}
 
       {hasNextPage && (
-        <div className="pt-2 text-center">
+        <div className="bg-[var(--bg-input)] p-2.5 text-center">
           <Button
             variant="secondary"
             size="sm"

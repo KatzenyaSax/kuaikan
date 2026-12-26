@@ -1,19 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { api } from '@/shared/api/client'
-import { apiBaseUrl } from '@/shared/lib/env'
-import type { OkData, RequestBody } from '@/shared/api/typed'
 import { useSession } from '@/features/auth/session'
+import { api } from '@/shared/api/client'
+import type { OkData, RequestBody } from '@/shared/api/typed'
+import { apiBaseUrl } from '@/shared/lib/env'
 import { Button } from '@/shared/ui/button'
 import { Card, CardDescription, CardTitle } from '@/shared/ui/card'
+import { Input } from '@/shared/ui/field'
 
 type CreateConvRes = OkData<'createAiConversation'>
 type StreamMsgBody = RequestBody<'streamAiMessage'>
 
-/**
- * P8.0 流式穿透探针：浏览器 fetch/getReader → Nginx → Gateway → ai-service → LLM。
- * 挂载时不发任何请求；仅在点击发送时触发。
- */
 export function AiSpikePanel() {
   const status = useSession((s) => s.status)
   const [prompt, setPrompt] = useState('你好，请用一句话介绍快看社区。')
@@ -136,9 +133,9 @@ export function AiSpikePanel() {
       </CardDescription>
 
       {status !== 'authenticated' ? (
-        <div className="text-caption text-muted-foreground">
+        <div className="font-mono text-xs text-muted-foreground">
           /api/ai/** 需要登录。请先{' '}
-          <Link to="/login?returnTo=%2Ftest" className="underline">
+          <Link to="/login?returnTo=%2Ftest" className="text-primary underline">
             登录
           </Link>
           。
@@ -146,12 +143,12 @@ export function AiSpikePanel() {
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
-            <input
+            <Input
               type="text"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               disabled={busy}
-              className="min-w-[240px] flex-1 rounded border border-border bg-background px-2.5 py-1.5 text-sm"
+              className="h-9 min-w-[240px] flex-1"
               placeholder="输入测试消息…"
               data-testid="input-ai-spike"
             />
@@ -181,7 +178,7 @@ export function AiSpikePanel() {
           </div>
           {reply && (
             <div
-              className="rounded border border-border bg-background p-3 text-sm whitespace-pre-wrap"
+              className="border border-[var(--line)] bg-[var(--bg-input)] p-3 text-sm whitespace-pre-wrap"
               data-testid="ai-spike-reply"
             >
               {reply}
@@ -190,7 +187,7 @@ export function AiSpikePanel() {
         </div>
       )}
 
-      <pre className="max-h-48 overflow-auto rounded border border-border bg-muted p-3 text-caption leading-relaxed">
+      <pre className="max-h-48 overflow-auto border border-[var(--line)] bg-[var(--bg-input)] p-3 font-mono text-[11px] leading-relaxed text-secondary-foreground">
         {events.join('\n')}
       </pre>
     </Card>

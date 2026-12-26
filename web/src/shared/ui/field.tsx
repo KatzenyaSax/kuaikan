@@ -3,7 +3,7 @@ import { forwardRef } from 'react'
 import { cn } from '@/shared/lib/cn'
 
 const BASE_CONTROL =
-  'w-full rounded-xl border border-[var(--border-glass-strong)] bg-[var(--bg-input)] px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/75 transition-all duration-200 focus:border-[rgba(var(--accent-rgb),0.65)] focus:outline-none focus:ring-2 focus:ring-[var(--ring-glow)] disabled:opacity-50'
+  'w-full rounded-[2px] border border-[var(--line-strong)] bg-[var(--bg-input)] px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/75 transition-colors duration-150 focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)] disabled:opacity-45'
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
   function Input({ className, ...rest }, ref) {
@@ -40,7 +40,7 @@ export function Field({
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={htmlFor}
-          className="text-xs font-semibold tracking-wide text-secondary-foreground"
+          className="font-mono text-[11px] font-semibold tracking-wider text-secondary-foreground uppercase"
         >
           {label}
         </label>

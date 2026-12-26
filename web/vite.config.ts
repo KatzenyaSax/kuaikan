@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -8,7 +9,23 @@ import tailwindcss from '@tailwindcss/vite'
 const API_TARGET = process.env.VITE_API_TARGET ?? 'https://www.katzenyasax.top'
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'font-licenses',
+      apply: 'build',
+      generateBundle() {
+        const fonts = [
+          '@fontsource/unifrakturmaguntia',
+          '@fontsource-variable/libre-franklin',
+          '@fontsource-variable/noto-serif-sc',
+        ]
+        const source = fonts.map((font) => readFileSync('node_modules/' + font + '/LICENSE', 'utf8')).join('\n')
+        this.emitFile({ type: 'asset', fileName: 'font-licenses.txt', source })
+      },
+    },
+  ],
 
   resolve: {
     alias: {
@@ -48,6 +65,9 @@ export default defineConfig({
           }
           if (id.includes('/@tanstack/react-query')) {
             return 'vendor-query'
+          }
+          if (id.includes('/lucide-react/')) {
+            return 'vendor-icons'
           }
           return undefined
         },

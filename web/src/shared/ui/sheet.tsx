@@ -45,54 +45,56 @@ export function Sheet({
 
   const positionClass =
     side === 'right'
-      ? 'inset-y-0 right-0 h-full w-full max-w-[440px] rounded-l-3xl border-l'
+      ? 'inset-y-0 right-0 h-full w-full max-w-[440px] border-l'
       : side === 'left'
-        ? 'inset-y-0 left-0 h-full w-full max-w-[360px] rounded-r-3xl border-r'
-        : 'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-3xl border-t'
+        ? 'inset-y-0 left-0 h-full w-full max-w-[360px] border-r'
+        : 'inset-x-0 bottom-0 max-h-[85vh] w-full border-t'
 
   const content = (
-    <div className="fixed inset-0 z-50 flex">
+    <div className="fixed inset-0 z-50 flex" style={{ contain: 'layout style' }}>
       <div
         onClick={onClose}
-        className="animate-kk-fade-in fixed inset-0 bg-black/55 backdrop-blur-md"
+        className="animate-kk-fade-in fixed inset-0 bg-black/65"
       />
       <div
         role="dialog"
         aria-modal="true"
         data-testid={testId}
         className={cn(
-          'glass-panel-strong fixed z-10 flex flex-col overflow-hidden',
+          'mono-panel-strong fixed z-10 flex flex-col overflow-hidden',
           positionClass,
           animClass,
           className,
         )}
       >
+        {/* 顶部 2px 信号校准线 */}
+        <div className="h-[2px] w-full shrink-0 bg-[var(--accent)]" />
         {(title || headerAction) && (
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--border-glass)] px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg-surface)] px-4 py-3">
             <div className="min-w-0">
               {title && (
-                <div className="font-display text-base font-bold tracking-tight text-foreground">
+                <div className="font-display text-lg font-bold text-foreground">
                   {title}
                 </div>
               )}
               {subtitle && (
-                <div className="mt-0.5 text-xs text-muted-foreground">{subtitle}</div>
+                <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{subtitle}</div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {headerAction}
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="关闭"
-                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center border border-[var(--line)] text-muted-foreground transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
         )}
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
       </div>
     </div>
   )

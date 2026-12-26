@@ -1,10 +1,9 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Sparkles } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useCreateCommunity } from '@/features/community/api'
 import { Dialog } from '@/features/community/dialog'
 import { ApiError } from '@/shared/api/api-error'
-import { getCommunityChroma } from '@/shared/theme/community-chroma'
 import { Button } from '@/shared/ui/button'
 import { Field, Input, Textarea } from '@/shared/ui/field'
 
@@ -20,8 +19,6 @@ export function CreateCommunityDialog({
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
-
-  const previewChroma = getCommunityChroma(name.trim() || 'kuaikan')
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -58,39 +55,17 @@ export function CreateCommunityDialog({
       testId="create-community-dialog"
       title={
         <span className="inline-flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-primary" />
+          <Plus className="h-4 w-4 text-primary" />
           创建新社群
         </span>
       }
-      description="围绕一个清晰主题建立讨论空间。创建后你将自动成为该社群的初代管理员，名称不可更改。"
+      description="围绕清晰主题建立公开讨论频道。创建后你将自动成为初代管理员，名称不可更改。"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* 实时极光色系预览条 */}
-        <div className="flex items-center justify-between rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-3.5 py-2.5">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="h-6 w-6 rounded-lg shadow-md transition-all duration-500"
-              style={{ background: previewChroma.gradient }}
-            />
-            <div>
-              <p className="text-xs font-semibold text-foreground">
-                专属极光色系：{previewChroma.name}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                系统将按社群名称自动生成和谐环境光晕
-              </p>
-            </div>
-          </div>
-          <span
-            className="h-2.5 w-12 rounded-full"
-            style={{ background: previewChroma.gradient }}
-          />
-        </div>
-
         <Field
           label="社群名称"
           htmlFor="create-comm-name"
-          hint="2~32 个字符，会作为社群专属访问链接 /c/社群名"
+          hint="2~32 个字符，会作为专属链接 /c/社群名"
         >
           <Input
             id="create-comm-name"
@@ -107,7 +82,7 @@ export function CreateCommunityDialog({
           label="社群简介（可选）"
           htmlFor="create-comm-desc"
           right={
-            <span className="tabular-nums text-[11px] text-muted-foreground">
+            <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
               {description.length} / 500
             </span>
           }
@@ -126,13 +101,13 @@ export function CreateCommunityDialog({
         {error && (
           <p
             data-testid="create-community-error"
-            className="rounded-xl border border-danger/35 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
+            className="border border-danger/45 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
           >
             {error}
           </p>
         )}
 
-        <div className="flex justify-end gap-2.5 pt-2">
+        <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose} disabled={create.isPending}>
             取消
           </Button>

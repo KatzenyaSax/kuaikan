@@ -1,6 +1,5 @@
 import { useMemo } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { QueryClient } from '@tanstack/react-query'
 import { api } from '@/shared/api/client'
 import type { OkData, RequestBody } from '@/shared/api/typed'
 
@@ -243,15 +242,6 @@ export function useUserSummaries(ids: Array<string | undefined>) {
     ...(cachedAll ? { initialData: cachedAll } : {}),
     enabled: uniqueMemo.length > 0 && cachedAll === null,
     staleTime: 60_000,
-  })
-}
-
-export function prefetchPostDetail(queryClient: QueryClient, postId: string | undefined) {
-  if (!postId) return
-  void queryClient.prefetchQuery({
-    queryKey: ['post', postId],
-    queryFn: () => api.get<PostDetail>(`${BASE}/${encodeURIComponent(postId)}`),
-    staleTime: 30_000,
   })
 }
 

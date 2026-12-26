@@ -52,11 +52,11 @@ export function FollowButton({
       data-following={String(following)}
       onClick={handleClick}
       className={cn(
-        'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl font-semibold transition-all duration-200 select-none active:scale-95 disabled:opacity-50',
-        size === 'sm' ? 'h-8 px-3 text-xs' : 'h-9 px-4 text-sm',
+        'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[2px] border font-semibold transition-colors select-none disabled:opacity-50',
+        size === 'sm' ? 'h-8 px-3 text-xs' : 'h-9 px-4 text-xs sm:text-sm',
         following
-          ? 'border border-[var(--border-glass-strong)] bg-[var(--bg-surface)] text-secondary-foreground hover:border-danger/45 hover:bg-[var(--color-danger-soft)] hover:text-danger'
-          : 'btn-aurora border border-white/20 text-white',
+          ? 'border-[var(--line-strong)] bg-[var(--bg-input)] text-secondary-foreground hover:border-danger hover:bg-[var(--color-danger-soft)] hover:text-danger'
+          : 'btn-signal',
         className,
       )}
     >

@@ -2,68 +2,41 @@ import type { ReactNode } from 'react'
 import { cn } from '@/shared/lib/cn'
 
 /**
- * kuaikan 棱镜极光品牌徽标（定制多面体流光 SVG）。
+ * KUAIKAN 几何先锋徽标：锐利建筑切割 K 字 + 右上角信号校准点。
  */
-export function BrandMark({ size = 34, className }: { size?: number; className?: string }) {
+export function BrandMark({ size = 32, className }: { size?: number; className?: string }) {
   return (
-    <div
+    <span
       className={cn(
-        'relative inline-flex shrink-0 items-center justify-center rounded-xl',
+        'relative inline-flex shrink-0 items-center justify-center border border-[var(--line-strong)] bg-[var(--accent)]',
         className,
       )}
       style={{ width: size, height: size }}
     >
-      {/* 外层环境辉光 */}
-      <span
-        aria-hidden="true"
-        className="absolute inset-0 rounded-xl opacity-65 blur-[8px]"
-        style={{ background: 'var(--accent-gradient)' }}
-      />
       <svg
-        width={size}
-        height={size}
-        viewBox="0 0 40 40"
+        width={Math.round(size * 0.72)}
+        height={Math.round(size * 0.72)}
+        viewBox="0 0 24 24"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className="relative drop-shadow-sm"
+        aria-hidden="true"
       >
-        <defs>
-          <linearGradient id="kk-prism-bg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="var(--aurora-1)" />
-            <stop offset="52%" stopColor="var(--aurora-2)" />
-            <stop offset="100%" stopColor="var(--aurora-3)" />
-          </linearGradient>
-          <linearGradient id="kk-prism-sheen" x1="8" y1="6" x2="32" y2="34" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="var(--btn-fg, #FFFFFF)" stopOpacity="0.96" />
-            <stop offset="100%" stopColor="var(--btn-fg, #FFFFFF)" stopOpacity="0.65" />
-          </linearGradient>
-        </defs>
-        <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#kk-prism-bg)" />
-        <rect
-          x="1.5"
-          y="1.5"
-          width="37"
-          height="37"
-          rx="10.5"
-          stroke="rgba(255,255,255,0.42)"
-          strokeWidth="1"
-        />
-        {/* 棱镜 K 字几何折光 */}
         <path
-          d="M12.5 11.5V28.5M12.5 20.5L23.5 11.5M17.5 16.8L26.5 28.5"
-          stroke="url(#kk-prism-sheen)"
-          strokeWidth="3.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          d="M4 3H8.2V10.7L15.6 3H20.8L12.3 11.7L21 21H15.8L9.6 14.3L8.2 15.7V21H4V3Z"
+          fill="var(--accent-fg)"
         />
-        <circle cx="27.5" cy="12" r="2.3" fill="var(--btn-fg, #FFFFFF)" fillOpacity="0.92" />
       </svg>
-    </div>
+      <span
+        aria-hidden="true"
+        className="absolute top-0.5 right-0.5 h-1.5 w-1.5"
+        style={{ backgroundColor: 'var(--accent-fg)' }}
+      />
+    </span>
   )
 }
 
 /**
- * 双色微发光琉璃图标容器：给 lucide 图标穿上统一的高级琉璃光晕外壳。
+ * 精密图标框（替代过时发光渐变方块）：锐利边框 + 信号色标。
  */
 export function LuminousIcon({
   children,
@@ -78,23 +51,19 @@ export function LuminousIcon({
 }) {
   const dims =
     size === 'sm'
-      ? 'h-8 w-8 rounded-lg'
+      ? 'h-7 w-7'
       : size === 'lg'
-        ? 'h-12 w-12 rounded-2xl'
-        : 'h-10 w-10 rounded-xl'
+        ? 'h-10 w-10'
+        : 'h-8 w-8'
 
   return (
     <span
       className={cn(
-        'relative inline-flex shrink-0 items-center justify-center shadow-md',
+        'inline-flex shrink-0 items-center justify-center border border-[var(--line-strong)] bg-[var(--bg-surface-strong)] text-primary',
         dims,
         className,
       )}
-      style={{
-        background: gradient ?? 'var(--accent-gradient)',
-        color: gradient ? '#ffffff' : 'var(--btn-fg, #ffffff)',
-        boxShadow: '0 8px 20px -6px rgba(var(--accent-rgb), 0.55), inset 0 1px 0 rgba(255,255,255,0.38)',
-      }}
+      style={gradient ? { borderTopWidth: 2, borderTopColor: gradient } : undefined}
     >
       {children}
     </span>

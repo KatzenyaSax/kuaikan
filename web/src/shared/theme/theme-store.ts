@@ -14,9 +14,7 @@ type ThemeState = {
   preset: ThemePreset
   fontId: FontPresetId
   font: FontPreset
-  /** 进入具体社群时，是否自动切换为该社群专属极光色系 */
   followCommunity: boolean
-  /** 当前所处社群名（非社群页时为 null） */
   activeCommunity: string | null
   chroma: AuroraChroma
   setMode: (mode: ThemeMode) => void
@@ -26,6 +24,8 @@ type ThemeState = {
   setFollowCommunity: (follow: boolean) => void
   setActiveCommunity: (communityName: string | null) => void
 }
+
+const PRESET_STORAGE_KEY = 'kuaikan-preset-v2'
 
 function readSavedMode(): ThemeMode {
   if (typeof window === 'undefined') return 'dark'
@@ -39,14 +39,14 @@ function readSavedMode(): ThemeMode {
 }
 
 function readSavedPreset(): ThemePresetId {
-  if (typeof window === 'undefined') return 'aurora'
+  if (typeof window === 'undefined') return 'acid'
   try {
-    const saved = window.localStorage.getItem('kuaikan-preset')
+    const saved = window.localStorage.getItem(PRESET_STORAGE_KEY)
     if (saved) return getPresetById(saved).id
   } catch {
     // ignore
   }
-  return 'aurora'
+  return 'acid'
 }
 
 function readSavedFont(): FontPresetId {
@@ -98,30 +98,28 @@ function applyThemeToDom(
   const isDark = mode === 'dark'
   const t = isDark ? preset.dark : preset.light
 
-  // 画布与材质基底始终由当前配色风格决定
   root.style.setProperty('--bg-canvas', t.canvas)
   root.style.setProperty('--bg-surface', t.surface)
   root.style.setProperty('--bg-surface-strong', t.surfaceStrong)
   root.style.setProperty('--bg-surface-hover', t.surfaceHover)
   root.style.setProperty('--bg-input', t.input)
-  root.style.setProperty('--aurora-orb-opacity', t.orbOpacity)
-  root.style.setProperty('--grid-line-color', t.gridLine)
+  root.style.setProperty('--bg-topbar', t.topbar)
 
-  // 若开启「社群动态换肤」且正处于某个社群页，则将三色极光与主色同步为该社群色系
+  const themeMeta = document.querySelector('meta[name="theme-color"]')
+  if (themeMeta) {
+    themeMeta.setAttribute('content', t.canvas)
+  }
+
   if (followCommunity && activeCommunity) {
-    root.style.setProperty('--aurora-1', isDark ? chroma.darkPrimary : chroma.lightPrimary)
-    root.style.setProperty('--aurora-2', isDark ? chroma.darkSecondary : chroma.lightSecondary)
-    root.style.setProperty('--aurora-3', isDark ? chroma.darkTertiary : chroma.lightTertiary)
+    root.style.setProperty('--accent', isDark ? chroma.darkPrimary : chroma.lightPrimary)
+    root.style.setProperty('--accent-2', isDark ? chroma.darkSecondary : chroma.lightSecondary)
     root.style.setProperty('--accent-rgb', isDark ? chroma.rgbDark : chroma.rgbLight)
-    root.style.setProperty('--accent-gradient', chroma.gradient)
-    root.style.setProperty('--btn-fg', '#FFFFFF')
+    root.style.setProperty('--accent-fg', isDark ? chroma.fgOnDark : '#FFFFFF')
   } else {
-    root.style.setProperty('--aurora-1', t.aurora1)
-    root.style.setProperty('--aurora-2', t.aurora2)
-    root.style.setProperty('--aurora-3', t.aurora3)
+    root.style.setProperty('--accent', t.accent)
+    root.style.setProperty('--accent-2', t.accent2)
     root.style.setProperty('--accent-rgb', t.accentRgb)
-    root.style.setProperty('--accent-gradient', t.accentGradient)
-    root.style.setProperty('--btn-fg', t.btnFg)
+    root.style.setProperty('--accent-fg', t.accentFg)
   }
 }
 
@@ -167,7 +165,7 @@ export const useTheme = create<ThemeState>((set, get) => ({
     const s = get()
     const nextMode = nextPreset.preferredMode ?? s.mode
     try {
-      window.localStorage.setItem('kuaikan-preset', nextPreset.id)
+      window.localStorage.setItem(PRESET_STORAGE_KEY, nextPreset.id)
       window.localStorage.setItem('kuaikan-follow-community', String(nextFollow))
       window.localStorage.setItem('kuaikan-theme', nextMode)
     } catch {

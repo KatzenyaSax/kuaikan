@@ -10,10 +10,6 @@ type SentinelResult = OkData<'userSentinel'>
 const BURST = 6
 const GAP_MS = 60
 
-/**
- * Sentinel 限流探针：阈值 QPS=2 写在 user-service 的 P0SentinelConfig 里。
- * 预期放行 2 次、其余 429 + code 42900。
- */
 export function SentinelPanel() {
   const [lines, setLines] = useState<string[]>(['尚未测试'])
   const [busy, setBusy] = useState(false)
@@ -52,11 +48,17 @@ export function SentinelPanel() {
         阈值 QPS=2。被限流时返回 HTTP 429 + 统一响应体 code 42900，而不是裸 500。
       </CardDescription>
       <div>
-        <Button variant="outline" size="sm" onClick={run} disabled={busy} data-testid="btn-sentinel">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={run}
+          disabled={busy}
+          data-testid="btn-sentinel"
+        >
           {busy ? '压测中…' : `连打 ${String(BURST)} 次`}
         </Button>
       </div>
-      <pre className="max-h-56 overflow-auto rounded border border-border bg-muted p-3 text-caption leading-relaxed">
+      <pre className="max-h-56 overflow-auto border border-[var(--line)] bg-[var(--bg-input)] p-3 font-mono text-[11px] leading-relaxed text-secondary-foreground">
         {lines.join('\n')}
       </pre>
     </Card>

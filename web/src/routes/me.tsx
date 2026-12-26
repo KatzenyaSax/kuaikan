@@ -1,3 +1,4 @@
+import { Clipping } from '@/features/rank/edition'
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import {
@@ -24,7 +25,6 @@ import { useCommunityList } from '@/features/community/api'
 import { useBatchPosts } from '@/features/content/api'
 import { useMyFavorites, useToggleFavorite } from '@/features/interaction/api'
 import { ApiError } from '@/shared/api/api-error'
-import { getCommunityChroma, getUserChroma } from '@/shared/theme/community-chroma'
 import { Avatar } from '@/shared/ui/avatar'
 import { Button } from '@/shared/ui/button'
 import { Card } from '@/shared/ui/card'
@@ -66,7 +66,8 @@ export function MePage() {
     [favoritesQuery.data],
   )
   const favPostIds = useMemo(
-    () => (isAccountTab ? favItems.map((f) => f.postId).filter((id): id is string => Boolean(id)) : []),
+    () =>
+      isAccountTab ? favItems.map((f) => f.postId).filter((id): id is string => Boolean(id)) : [],
     [favItems, isAccountTab],
   )
   const batchPostsQuery = useBatchPosts(favPostIds)
@@ -88,14 +89,12 @@ export function MePage() {
     return m
   }, [communitiesPage])
 
-  // 资料编辑态
   const [editing, setEditing] = useState(false)
   const [nickname, setNickname] = useState(user?.nickname ?? '')
   const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl ?? '')
   const [profileNotice, setProfileNotice] = useState<string | null>(null)
   const [profileError, setProfileError] = useState<string | null>(null)
 
-  // 修改密码态
   const [pwdOpen, setPwdOpen] = useState(false)
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -103,7 +102,6 @@ export function MePage() {
   const [pwdError, setPwdError] = useState<string | null>(null)
 
   if (!user) return null
-  const chroma = getUserChroma(user.nickname)
 
   const openEdit = () => {
     setNickname(user.nickname)
@@ -173,25 +171,21 @@ export function MePage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      {/* ====================================================================
-          1. 个人身份资料卡片
-         ==================================================================== */}
-      <Card padding="none" data-testid="profile" className="overflow-hidden rounded-3xl">
-        <div className="h-24 w-full" style={{ background: chroma.gradient }} />
-        <div className="px-6 pt-4 pb-6">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="flex items-end gap-4">
-              <div className="-mt-14 shrink-0 rounded-full bg-[var(--bg-canvas)] p-1.5 shadow-xl ring-1 ring-[var(--border-glass-strong)]">
-                <Avatar name={user.nickname} src={user.avatarUrl} size="xl" />
-              </div>
-              <div className="min-w-0 pb-0.5">
+      {/* 1. 身份名片卡 */}
+      <Card padding="none" data-testid="profile" className="overflow-hidden">
+        <div className="kicker pt-3">我的账号</div>
+        <div className="py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <Avatar name={user.nickname} src={user.avatarUrl} size="lg" />
+              <div className="min-w-0">
                 <h1
                   data-testid="profile-nickname"
-                  className="font-display text-2xl font-extrabold tracking-tight text-foreground"
+                  className="font-display text-2xl font-bold tracking-tight text-foreground"
                 >
                   {user.nickname}
                 </h1>
-                <p className="text-xs text-muted-foreground">{user.email}</p>
+                <p className="font-mono text-xs text-muted-foreground">{user.email}</p>
               </div>
             </div>
 
@@ -199,10 +193,10 @@ export function MePage() {
               <Link
                 to={`/u/${encodeURIComponent(user.userId)}`}
                 data-testid="link-my-profile"
-                className="glass-panel inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-foreground transition-colors hover:border-[rgba(var(--accent-rgb),0.5)]"
+                className="inline-flex h-8 items-center gap-1.5 border border-[var(--line-strong)] bg-[var(--bg-input)] px-3 text-xs font-semibold text-foreground transition-colors hover:border-[var(--accent)]"
               >
                 <ExternalLink className="h-3.5 w-3.5 text-primary" />
-                查看我的主页
+                我的主页
               </Link>
               <Button variant="secondary" size="sm" data-testid="btn-edit-profile" onClick={openEdit}>
                 <Edit3 className="h-3.5 w-3.5" />
@@ -246,7 +240,7 @@ export function MePage() {
           {editing && (
             <form
               onSubmit={handleSaveProfile}
-              className="mt-5 space-y-4 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-4"
+              className="mt-5 space-y-4 border border-[var(--line-strong)] bg-[var(--bg-input)] p-4"
             >
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="昵称" htmlFor="me-nickname">
@@ -288,12 +282,10 @@ export function MePage() {
         </div>
       </Card>
 
-      {/* ====================================================================
-          分段切换：账号与收藏 / 我的 AI 档案 / 我的笔记（P9）
-         ==================================================================== */}
+      {/* 分段切换：资料与收藏 / 我的 AI 档案 / 知识库 */}
       <div
         data-testid="me-tabs"
-        className="glass-panel inline-flex flex-wrap items-center gap-1 rounded-2xl p-1"
+        role="tablist" className="text-tabs account-tabs"
       >
         {(
           [
@@ -312,11 +304,8 @@ export function MePage() {
               onClick={() =>
                 setSearchParams(tab.id === 'account' ? {} : { tab: tab.id }, { replace: true })
               }
-              className={
-                active
-                  ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--color-primary-soft)] px-3.5 py-2 text-xs font-semibold text-primary'
-                  : 'inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-secondary-foreground hover:text-foreground'
-              }
+              aria-selected={active}
+              role="tab"
             >
               <Icon className="h-3.5 w-3.5" />
               {tab.label}
@@ -326,298 +315,301 @@ export function MePage() {
       </div>
 
       {activeTab === 'profile' && (
-        <Suspense fallback={<Skeleton className="h-64 w-full rounded-3xl" />}>
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <ProfilePanel />
         </Suspense>
       )}
 
       {activeTab === 'notes' && (
-        <Suspense fallback={<Skeleton className="h-64 w-full rounded-3xl" />}>
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <NotesPanel initialNoteId={noteIdParam} />
         </Suspense>
       )}
 
       {activeTab === 'account' && (
         <>
-      {/* ====================================================================
-          2. 我的收藏（支持已删帖灰色占位 + 一键取消收藏）
-         ==================================================================== */}
-      <Card padding="md" className="rounded-3xl space-y-4">
-        <div className="flex items-center gap-2">
-          <Bookmark className="h-4 w-4 text-warning" />
-          <h2 className="font-display text-base font-bold text-foreground">我的收藏</h2>
-          <span className="tabular-nums text-xs text-muted-foreground">
-            ({String(favItems.length)})
-          </span>
-        </div>
+          {/* 我的收藏 */}
+          <Card padding="md" className="space-y-4">
+            <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
+              <Bookmark className="h-4 w-4 text-warning" />
+              <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
+                我的收藏
+              </h2>
+              <span className="tabular-nums font-mono text-xs text-muted-foreground">
+                ({String(favItems.length)})
+              </span>
+            </div>
 
-        {favoritesQuery.isPending ? (
-          <div className="space-y-2">
-            <Skeleton className="h-16 w-full rounded-2xl" />
-            <Skeleton className="h-16 w-full rounded-2xl" />
-          </div>
-        ) : favoritesQuery.isError ? (
-          <p data-testid="my-favorites-error" className="text-xs text-danger">
-            收藏列表加载失败，请刷新重试。
-          </p>
-        ) : favItems.length === 0 ? (
-          <div
-            data-testid="my-favorites"
-            className="rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] py-8 text-center text-xs text-muted-foreground"
-          >
-            你还没有收藏任何帖子，在帖子详情页点亮星标即可收藏到这里。
-          </div>
-        ) : (
-          <div data-testid="my-favorites" className="space-y-2.5">
-            {favItems.map((fav) => {
-              const pid = fav.postId ?? ''
-              const summary = postMap.get(pid)
-              const stillLoadingBatch = batchPostsQuery.isPending && !summary
+            {favoritesQuery.isPending ? (
+              <div className="space-y-2">
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
+              </div>
+            ) : favoritesQuery.isError ? (
+              <p data-testid="my-favorites-error" className="text-xs text-danger">
+                收藏列表加载失败，请刷新重试。
+              </p>
+            ) : favItems.length === 0 ? (
+              <div data-testid="my-favorites"><Clipping /></div>
+            ) : (
+              <div
+                data-testid="my-favorites"
+                className="divide-y divide-[var(--line)] border border-[var(--line)]"
+              >
+                {favItems.map((fav) => {
+                  const pid = fav.postId ?? ''
+                  const summary = postMap.get(pid)
+                  const stillLoadingBatch = batchPostsQuery.isPending && !summary
 
-              if (stillLoadingBatch) {
-                return <Skeleton key={pid} className="h-16 w-full rounded-2xl" />
-              }
+                  if (stillLoadingBatch) {
+                    return (
+                      <div key={pid} className="p-3">
+                        <Skeleton className="h-12 w-full" />
+                      </div>
+                    )
+                  }
 
-              if (!summary) {
-                return (
-                  <div
-                    key={pid}
-                    data-testid="favorite-deleted-post"
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-dashed border-[var(--border-glass-strong)] bg-[var(--bg-input)] px-4 py-3 opacity-75"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-muted-foreground">
-                        该帖子已被作者或管理员删除
-                      </p>
-                      <p className="tabular-nums text-[11px] text-muted-foreground">
-                        收藏于 {absoluteDateTime(fav.createdAt)}
-                      </p>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      data-testid="btn-unfavorite-item"
-                      disabled={unfavorite.isPending}
-                      onClick={() =>
-                        unfavorite.mutate({
-                          favorited: true,
-                          body: { targetType: 'POST', targetId: pid },
-                        })
-                      }
+                  if (!summary) {
+                    return (
+                      <div
+                        key={pid}
+                        data-testid="favorite-deleted-post"
+                        className="flex items-center justify-between gap-3 bg-[var(--bg-input)] px-4 py-3 opacity-75"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-muted-foreground">
+                            该帖子已被作者或管理员删除
+                          </p>
+                          <p className="tabular-nums font-mono text-[10px] text-muted-foreground">
+                            收藏于 {absoluteDateTime(fav.createdAt)}
+                          </p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          data-testid="btn-unfavorite-item"
+                          disabled={unfavorite.isPending}
+                          onClick={() =>
+                            unfavorite.mutate({
+                              favorited: true,
+                              body: { targetType: 'post', targetId: pid },
+                            })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          取消收藏
+                        </Button>
+                      </div>
+                    )
+                  }
+
+                  const commName = summary.communityId
+                    ? communityNameById.get(summary.communityId)
+                    : undefined
+                  const href = commName
+                    ? `/c/${encodeURIComponent(commName)}/p/${encodeURIComponent(pid)}`
+                    : '#'
+
+                  return (
+                    <div
+                      key={pid}
+                      data-testid="favorite-post"
+                      className="flex items-center justify-between gap-3 bg-[var(--bg-surface)] px-4 py-3 transition-colors hover:bg-[var(--bg-surface-hover)]"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      取消收藏
+                      <Link to={href} className="group min-w-0 flex-1 space-y-1">
+                        <p className="truncate font-display text-sm font-bold text-foreground group-hover:text-primary">
+                          {summary.title}
+                        </p>
+                        <div className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                          {commName && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                              #{commName}
+                            </span>
+                          )}
+                          <span className="tabular-nums">
+                            收藏于 {absoluteDateTime(fav.createdAt)}
+                          </span>
+                        </div>
+                      </Link>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        data-testid="btn-unfavorite-item"
+                        disabled={unfavorite.isPending}
+                        onClick={() =>
+                          unfavorite.mutate({
+                            favorited: true,
+                            body: { targetType: 'post', targetId: pid },
+                          })
+                        }
+                      >
+                        取消收藏
+                      </Button>
+                    </div>
+                  )
+                })}
+
+                {favoritesQuery.hasNextPage && (
+                  <div className="bg-[var(--bg-input)] p-3 text-center">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={favoritesQuery.isFetchingNextPage}
+                      onClick={() => void favoritesQuery.fetchNextPage()}
+                    >
+                      {favoritesQuery.isFetchingNextPage ? '加载中…' : '加载更多收藏'}
                     </Button>
                   </div>
-                )
-              }
+                )}
+              </div>
+            )}
+          </Card>
 
-              const commName = summary.communityId
-                ? communityNameById.get(summary.communityId)
-                : undefined
-              const commChroma = getCommunityChroma(commName)
-              const href = commName
-                ? `/c/${encodeURIComponent(commName)}/p/${encodeURIComponent(pid)}`
-                : '#'
+          {/* 活跃登录设备 */}
+          <Card padding="md" className="space-y-4">
+            <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
+              <Laptop className="h-4 w-4 text-primary" />
+              <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
+                登录设备管理
+              </h2>
+            </div>
 
-              return (
-                <div
-                  key={pid}
-                  data-testid="favorite-post"
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-4 py-3 transition-colors hover:border-[rgba(var(--accent-rgb),0.4)]"
-                >
-                  <Link to={href} className="min-w-0 flex-1 space-y-1 group">
-                    <p className="truncate font-display text-sm font-bold text-foreground group-hover:text-primary">
-                      {summary.title}
-                    </p>
-                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                      {commName && (
-                        <span
-                          className="rounded-full px-2 py-0.5 font-semibold text-white"
-                          style={{ background: commChroma.gradient }}
-                        >
-                          #{commName}
-                        </span>
-                      )}
-                      <span className="tabular-nums">收藏于 {absoluteDateTime(fav.createdAt)}</span>
-                    </div>
-                  </Link>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    data-testid="btn-unfavorite-item"
-                    disabled={unfavorite.isPending}
-                    onClick={() =>
-                      unfavorite.mutate({
-                        favorited: true,
-                        body: { targetType: 'POST', targetId: pid },
-                      })
-                    }
+            {sessionsQuery.isPending ? (
+              <Skeleton className="h-16 w-full" />
+            ) : (
+              <div
+                data-testid="session-list"
+                className="divide-y divide-[var(--line)] border border-[var(--line)]"
+              >
+                {(sessionsQuery.data ?? []).map((s) => (
+                  <div
+                    key={s.jti}
+                    className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-input)] px-4 py-3"
                   >
-                    取消收藏
-                  </Button>
-                </div>
-              )
-            })}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <p className="truncate text-xs font-bold text-foreground">
+                          {s.userAgent || '未知浏览器/设备'}
+                        </p>
+                        {s.current && <Pill tone="success">当前设备</Pill>}
+                      </div>
+                      <p className="tabular-nums font-mono text-[10px] text-muted-foreground">
+                        IP {s.ip || '未知'} · 登录于 {absoluteDateTime(s.issuedAt)}
+                      </p>
+                    </div>
 
-            {favoritesQuery.hasNextPage && (
-              <div className="pt-2 text-center">
+                    {!s.current && s.jti && (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={revokeSession.isPending}
+                        onClick={() => s.jti && revokeSession.mutate(s.jti)}
+                      >
+                        下线该设备
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {/* 账号安全 */}
+          <Card padding="md" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Shield className="h-4 w-4 text-primary" />
+                <div>
+                  <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
+                    账号安全
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    修改密码后将自动吊销全部设备的登录凭证，需重新登录
+                  </p>
+                </div>
+              </div>
+
+              {!pwdOpen && (
                 <Button
                   variant="secondary"
                   size="sm"
-                  disabled={favoritesQuery.isFetchingNextPage}
-                  onClick={() => void favoritesQuery.fetchNextPage()}
+                  data-testid="btn-open-change-password"
+                  onClick={() => {
+                    setPwdError(null)
+                    setPwdOpen(true)
+                  }}
                 >
-                  {favoritesQuery.isFetchingNextPage ? '加载中…' : '加载更多收藏'}
+                  <KeyRound className="h-3.5 w-3.5" />
+                  修改密码
                 </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
+              )}
+            </div>
 
-      {/* ====================================================================
-          3. 活跃登录设备（Session 列表）
-         ==================================================================== */}
-      <Card padding="md" className="rounded-3xl space-y-4">
-        <div className="flex items-center gap-2">
-          <Laptop className="h-4 w-4 text-primary" />
-          <h2 className="font-display text-base font-bold text-foreground">登录设备管理</h2>
-        </div>
-
-        {sessionsQuery.isPending ? (
-          <Skeleton className="h-20 w-full rounded-2xl" />
-        ) : (
-          <div data-testid="session-list" className="space-y-2.5">
-            {(sessionsQuery.data ?? []).map((s) => (
-              <div
-                key={s.jti}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-4 py-3"
+            {pwdOpen && (
+              <form
+                onSubmit={handleChangePassword}
+                className="space-y-4 border border-[var(--line-strong)] bg-[var(--bg-input)] p-4"
               >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <p className="truncate text-xs font-semibold text-foreground">
-                      {s.userAgent || '未知浏览器/设备'}
-                    </p>
-                    {s.current && <Pill tone="success">当前设备</Pill>}
-                  </div>
-                  <p className="tabular-nums font-mono text-[11px] text-muted-foreground">
-                    IP: {s.ip || '未知'} · 登录于 {absoluteDateTime(s.issuedAt)}
-                  </p>
+                <Field label="当前密码" htmlFor="pwd-old">
+                  <Input
+                    id="pwd-old"
+                    type="password"
+                    data-testid="field-old-password"
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    required
+                  />
+                </Field>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="新密码（至少 8 位）" htmlFor="pwd-new">
+                    <Input
+                      id="pwd-new"
+                      type="password"
+                      data-testid="field-new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+                  </Field>
+                  <Field label="确认新密码" htmlFor="pwd-confirm">
+                    <Input
+                      id="pwd-confirm"
+                      type="password"
+                      data-testid="field-confirm-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+                  </Field>
                 </div>
 
-                {!s.current && s.jti && (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    disabled={revokeSession.isPending}
-                    onClick={() => s.jti && revokeSession.mutate(s.jti)}
+                {pwdError && (
+                  <p
+                    data-testid="password-error"
+                    className="border border-danger/45 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
                   >
-                    下线该设备
-                  </Button>
+                    {pwdError}
+                  </p>
                 )}
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
 
-      {/* ====================================================================
-          4. 账号安全 · 修改密码（全端下线）
-         ==================================================================== */}
-      <Card padding="md" className="rounded-3xl space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-primary" />
-            <div>
-              <h2 className="font-display text-base font-bold text-foreground">账号安全</h2>
-              <p className="text-xs text-muted-foreground">
-                修改密码后将自动吊销全部设备的登录凭证，需重新登录
-              </p>
-            </div>
-          </div>
-
-          {!pwdOpen && (
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="btn-open-change-password"
-              onClick={() => {
-                setPwdError(null)
-                setPwdOpen(true)
-              }}
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              修改密码
-            </Button>
-          )}
-        </div>
-
-        {pwdOpen && (
-          <form
-            onSubmit={handleChangePassword}
-            className="space-y-4 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-4"
-          >
-            <Field label="当前密码" htmlFor="pwd-old">
-              <Input
-                id="pwd-old"
-                type="password"
-                data-testid="field-old-password"
-                value={oldPassword}
-                onChange={(e) => setOldPassword(e.target.value)}
-                required
-              />
-            </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="新密码（至少 8 位）" htmlFor="pwd-new">
-                <Input
-                  id="pwd-new"
-                  type="password"
-                  data-testid="field-new-password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  minLength={8}
-                  required
-                />
-              </Field>
-              <Field label="确认新密码" htmlFor="pwd-confirm">
-                <Input
-                  id="pwd-confirm"
-                  type="password"
-                  data-testid="field-confirm-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  minLength={8}
-                  required
-                />
-              </Field>
-            </div>
-
-            {pwdError && (
-              <p
-                data-testid="password-error"
-                className="rounded-xl border border-danger/35 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger"
-              >
-                {pwdError}
-              </p>
+                <div className="flex justify-end gap-2">
+                  <Button variant="ghost" size="sm" onClick={() => setPwdOpen(false)}>
+                    取消
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    data-testid="btn-submit-password"
+                    disabled={changePassword.isPending}
+                  >
+                    {changePassword.isPending ? '提交中…' : '确认修改密码'}
+                  </Button>
+                </div>
+              </form>
             )}
-
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setPwdOpen(false)}>
-                取消
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                data-testid="btn-submit-password"
-                disabled={changePassword.isPending}
-              >
-                {changePassword.isPending ? '提交中…' : '确认修改密码'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </Card>
+          </Card>
         </>
       )}
     </div>

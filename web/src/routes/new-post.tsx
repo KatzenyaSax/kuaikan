@@ -2,8 +2,6 @@ import { Suspense, lazy, useDeferredValue, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-
-const REMARK_PLUGINS = [remarkGfm]
 import {
   ArrowLeft,
   Bold,
@@ -14,23 +12,21 @@ import {
   Italic,
   Link2,
   List,
-  PenLine,
   Quote,
   Send,
 } from 'lucide-react'
+import { useCommunityDetail } from '@/features/community/api'
+import { useCreatePost } from '@/features/content/api'
+import { ApiError } from '@/shared/api/api-error'
+import { Button } from '@/shared/ui/button'
+import { Input, Textarea } from '@/shared/ui/field'
+import { Segmented } from '@/shared/ui/segmented'
+
+const REMARK_PLUGINS = [remarkGfm]
 
 const AiComposeBar = lazy(() =>
   import('@/features/ai/ai-compose-bar').then((m) => ({ default: m.AiComposeBar })),
 )
-import { useCommunityDetail } from '@/features/community/api'
-import { useCreatePost } from '@/features/content/api'
-import { ApiError } from '@/shared/api/api-error'
-import { getCommunityChroma } from '@/shared/theme/community-chroma'
-import { LuminousIcon } from '@/shared/ui/brand-mark'
-import { Button } from '@/shared/ui/button'
-import { Card } from '@/shared/ui/card'
-import { Input, Textarea } from '@/shared/ui/field'
-import { Segmented } from '@/shared/ui/segmented'
 
 type StudioMode = 'split' | 'write' | 'preview'
 
@@ -54,12 +50,11 @@ export function NewPostPage() {
 
   const detail = useCommunityDetail(communityName)
   const createPost = useCreatePost()
-  const chroma = getCommunityChroma(detail.data?.name ?? communityName)
 
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const deferredBody = useDeferredValue(body)
-  const [mode, setMode] = useState<StudioMode>('split')
+  const [mode, setMode] = useState<StudioMode>(() => window.matchMedia('(min-width: 1024px)').matches ? 'split' : 'write')
   const [error, setError] = useState<string | null>(null)
   const bodyRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -118,34 +113,28 @@ export function NewPostPage() {
     )
   }
 
-  const titlePct = Math.min(100, (title.length / MAX_TITLE) * 100)
-  const bodyPct = Math.min(100, (body.length / MAX_BODY) * 100)
+  const titleRatio = Math.min(1, title.length / MAX_TITLE)
+  const bodyRatio = Math.min(1, body.length / MAX_BODY)
 
   return (
     <div data-testid="new-post-page" className="mx-auto max-w-6xl space-y-5">
-      {/* 顶栏：返回 + 工作室标题 + 视图模式切换 */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
+      {/* 顶部写作台头 */}
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] pb-4">
+        <div className="flex items-center gap-3">
           <Link
             to={`/c/${encodeURIComponent(communityName)}`}
-            className="glass-panel inline-flex h-10 w-10 items-center justify-center rounded-2xl text-secondary-foreground transition-colors hover:text-foreground"
+            className="inline-flex h-9 w-9 items-center justify-center border border-[var(--line-strong)] bg-[var(--bg-surface)] text-secondary-foreground transition-colors hover:border-[var(--accent)] hover:text-foreground"
             aria-label="返回社群"
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
-          <LuminousIcon size="md" gradient={chroma.gradient}>
-            <PenLine className="h-5 w-5" />
-          </LuminousIcon>
-          <div className="flex items-center gap-2">
-            <h1 className="font-display text-xl font-extrabold tracking-tight text-foreground sm:text-2xl">
+          <div>
+            <span className="signal-kicker">
+              发帖 · {detail.data?.name ?? communityName}
+            </span>
+            <h1 className="font-display text-xl font-bold tracking-tight text-foreground sm:text-2xl">
               发布新帖
             </h1>
-            <span
-              className="rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white"
-              style={{ background: chroma.gradient }}
-            >
-              #{detail.data?.name ?? communityName}
-            </span>
           </div>
         </div>
 
@@ -154,21 +143,21 @@ export function NewPostPage() {
           value={mode}
           onChange={setMode}
           options={[
-            { value: 'write', label: '纯写作' },
-            { value: 'split', label: '双栏预览' },
-            { value: 'preview', label: '纯预览' },
+            { value: 'write', label: '写作' },
+            { value: 'split', label: '双栏' },
+            { value: 'preview', label: '预览' },
           ]}
         />
-      </div>
+      </header>
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* 标题卡 + 字数能量条 */}
-        <Card padding="md" className="rounded-3xl space-y-2.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <label htmlFor="new-post-title" className="font-semibold text-secondary-foreground">
+        {/* 标题模块 */}
+        <div className="border border-[var(--line-strong)] bg-[var(--bg-surface)]">
+          <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--bg-input)] px-4 py-2 font-mono text-[11px] text-muted-foreground">
+            <label htmlFor="new-post-title" className="font-semibold text-secondary-foreground uppercase">
               帖子标题
             </label>
-            <span className="tabular-nums font-mono">
+            <span className="tabular-nums">
               {String(title.length)} / {String(MAX_TITLE)}
             </span>
           </div>
@@ -177,42 +166,43 @@ export function NewPostPage() {
             data-testid="field-post-title"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="起一个清晰、有吸引力的标题…"
+            placeholder="起一个清晰、有信息量的标题…"
             maxLength={MAX_TITLE}
-            className="h-12 font-display text-base font-bold"
+            className="h-13 border-0 bg-transparent px-4 font-display text-lg font-bold focus:ring-0"
             required
           />
-          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-input)]">
+          <div className="h-[2px] w-full overflow-hidden bg-[var(--line)]">
             <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{ width: `${String(titlePct)}%`, background: chroma.gradient }}
+              className="h-full origin-left transition-transform duration-150"
+              style={{
+                transform: `scaleX(${String(titleRatio)})`,
+                backgroundColor: 'var(--ink)',
+              }}
             />
           </div>
-        </Card>
+        </div>
 
-        {/* 编辑 + 预览主画布 */}
+        {/* 编辑 + 实时预览双栏画布 */}
         <div
           className={
             mode === 'split'
-              ? 'grid gap-4 lg:grid-cols-2'
-              : 'grid grid-cols-1'
+              ? 'hairline-grid lg:grid-cols-2'
+              : 'border border-[var(--line-strong)]'
           }
         >
-          {/* 写作面板 */}
           {mode !== 'preview' && (
-            <Card padding="none" className="flex flex-col overflow-hidden rounded-3xl">
-              {/* Markdown 工具条 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-glass)] bg-[var(--bg-input)] px-4 py-2.5">
-                <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-col bg-[var(--bg-surface)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg-input)] px-3 py-2">
+                <div className="flex flex-wrap items-center gap-0.5">
                   {TOOLBAR_ITEMS.map((tool) => (
                     <button
                       key={tool.label}
                       type="button"
                       title={tool.label}
                       onClick={() => insertSnippet(tool.before, tool.after, tool.placeholder)}
-                      className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-primary"
+                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center text-secondary-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-primary"
                     >
-                      <tool.icon className="h-4 w-4" />
+                      <tool.icon className="h-3.5 w-3.5" />
                     </button>
                   ))}
                 </div>
@@ -235,40 +225,43 @@ export function NewPostPage() {
                   data-testid="field-post-body"
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
-                  placeholder="在这里用 Markdown 撰写你的深度见解、经验复盘或分享…"
-                  rows={16}
+                  placeholder="写下正文，支持 Markdown 排版。"
+                  rows={8}
                   maxLength={MAX_BODY}
-                  className="min-h-[380px] border-none bg-transparent p-0 font-sans text-sm leading-relaxed focus:ring-0"
+                  className="min-h-[180px] lg:min-h-[380px] border-0 bg-transparent p-0 font-display text-base leading-relaxed focus:ring-0"
                   required
                 />
               </div>
 
-              <div className="h-1 w-full bg-[var(--bg-input)]">
+              <div className="h-[2px] w-full overflow-hidden bg-[var(--line)]">
                 <div
-                  className="h-full transition-all duration-300"
-                  style={{ width: `${String(bodyPct)}%`, background: chroma.gradient }}
+                  className="h-full origin-left transition-transform duration-150"
+                  style={{
+                    transform: `scaleX(${String(bodyRatio)})`,
+                    backgroundColor: 'var(--ink)',
+                  }}
                 />
               </div>
-            </Card>
+            </div>
           )}
 
-          {/* 实时渲染预览面板 */}
           {mode !== 'write' && (
-            <Card padding="none" className="flex flex-col overflow-hidden rounded-3xl">
-              <div className="flex items-center justify-between border-b border-[var(--border-glass)] bg-[var(--bg-input)] px-4 py-2.5 text-xs font-semibold text-secondary-foreground">
+            <div className="flex flex-col bg-[var(--bg-surface)]">
+              <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--bg-input)] px-4 py-2.5 font-mono text-[11px] font-semibold text-secondary-foreground uppercase">
                 <span className="inline-flex items-center gap-1.5">
                   {mode === 'split' ? (
                     <Columns2 className="h-3.5 w-3.5 text-primary" />
                   ) : (
                     <Eye className="h-3.5 w-3.5 text-primary" />
                   )}
-                  实时预览
+                  预览
                 </span>
+                <span className="text-[10px] text-muted-foreground">Markdown</span>
               </div>
 
-              <div className="min-h-[380px] flex-1 overflow-y-auto p-6">
+              <div className="min-h-[180px] lg:min-h-[380px] flex-1 overflow-y-auto p-4">
                 {title.trim() && (
-                  <h2 className="mb-4 border-b border-[var(--border-glass)] pb-3 font-display text-2xl font-extrabold text-foreground">
+                  <h2 className="mb-4 border-b border-[var(--line)] pb-3 font-display text-2xl font-bold text-foreground">
                     {title}
                   </h2>
                 )}
@@ -277,31 +270,30 @@ export function NewPostPage() {
                     <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>{deferredBody}</ReactMarkdown>
                   </div>
                 ) : (
-                  <p className="py-16 text-center text-sm text-muted-foreground">
-                    左侧输入 Markdown 正文，这里将实时呈现精致的沉浸阅读效果…
+                  <p className="py-16 text-center font-mono text-xs text-muted-foreground">
+                    输入正文后，可在这里查看排版。
                   </p>
                 )}
               </div>
-            </Card>
+            </div>
           )}
         </div>
 
-        {/* 错误与底部发布栏 */}
         {error && (
           <p
             data-testid="new-post-error"
-            className="rounded-2xl border border-danger/35 bg-[var(--color-danger-soft)] px-4 py-3 text-sm font-medium text-danger"
+            className="border border-danger/45 bg-[var(--color-danger-soft)] px-4 py-3 text-sm font-medium text-danger"
           >
             {error}
           </p>
         )}
 
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 pt-1">
           <Link
             to={`/c/${encodeURIComponent(communityName)}`}
-            className="text-xs font-medium text-muted-foreground hover:text-foreground"
+            className="font-mono text-xs font-medium text-muted-foreground hover:text-foreground"
           >
-            放弃草稿并返回
+            ← 放弃草稿并返回
           </Link>
           <Button
             type="submit"

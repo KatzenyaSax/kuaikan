@@ -17,10 +17,10 @@ export function Group({
   return (
     <section className={cn('space-y-3', className)}>
       {(title || description || action) && (
-        <div className="flex flex-wrap items-end justify-between gap-2 px-0.5">
+        <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[var(--line)] pb-2">
           <div>
             {title && (
-              <h2 className="font-display text-sm font-bold tracking-wide text-foreground">
+              <h2 className="font-mono text-xs font-bold tracking-widest text-foreground uppercase">
                 {title}
               </h2>
             )}

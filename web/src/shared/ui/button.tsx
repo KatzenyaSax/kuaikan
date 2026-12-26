@@ -11,21 +11,21 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  primary: 'btn-aurora border border-white/20 font-semibold',
+  primary: 'btn-signal',
   secondary:
-    'glass-panel text-foreground hover:border-[rgba(var(--accent-rgb),0.45)] hover:bg-[var(--bg-surface-hover)] font-medium',
+    'border border-[var(--line-strong)] bg-[var(--bg-surface)] text-foreground hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] font-semibold',
   outline:
-    'glass-panel text-foreground hover:border-[rgba(var(--accent-rgb),0.45)] hover:bg-[var(--bg-surface-hover)] font-medium',
+    'border border-[var(--line-strong)] bg-transparent text-foreground hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] font-semibold',
   ghost:
-    'bg-transparent text-secondary-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground font-medium',
+    'border border-transparent bg-transparent text-secondary-foreground hover:bg-[var(--bg-surface-hover)] hover:text-foreground font-medium',
   danger:
-    'border border-danger/35 bg-[var(--color-danger-soft)] text-danger hover:bg-danger hover:text-white font-medium shadow-sm',
+    'border border-danger/55 bg-[var(--color-danger-soft)] text-danger hover:bg-danger hover:text-white font-semibold',
 }
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: 'h-8 px-3 text-xs rounded-xl gap-1.5',
-  md: 'h-10 px-4 text-sm rounded-xl gap-2',
-  lg: 'h-11 px-5 text-sm rounded-2xl gap-2',
+  sm: 'h-8 px-3 text-xs gap-1.5',
+  md: 'h-9 px-4 text-xs sm:text-sm gap-2',
+  lg: 'h-11 px-5 text-sm gap-2',
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
@@ -38,7 +38,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={disabled}
       className={cn(
-        'inline-flex cursor-pointer items-center justify-center whitespace-nowrap select-none transition-all duration-200 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-glow)] disabled:pointer-events-none disabled:opacity-45',
+        'inline-flex cursor-pointer items-center justify-center rounded-[2px] whitespace-nowrap select-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-glow)] disabled:pointer-events-none disabled:opacity-40',
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],
         className,

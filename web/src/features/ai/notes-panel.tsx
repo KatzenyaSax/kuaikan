@@ -2,8 +2,6 @@ import { useDeferredValue, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-
-const REMARK_PLUGINS = [remarkGfm]
 import { Eye, FileText, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
   createNote,
@@ -20,6 +18,8 @@ import { Input, Textarea } from '@/shared/ui/field'
 import { Pill } from '@/shared/ui/pill'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { Toast } from '@/shared/ui/toast'
+
+const REMARK_PLUGINS = [remarkGfm]
 
 function NoteEditor({
   selectedId,
@@ -53,7 +53,7 @@ function NoteEditor({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-3 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] p-4 lg:col-span-7"
+      className="space-y-3 border border-[var(--line)] bg-[var(--bg-input)] p-4 lg:col-span-7"
     >
       <Input
         value={title}
@@ -74,7 +74,7 @@ function NoteEditor({
           <span>参与 Copilot 语义检索</span>
         </label>
         <div className="flex items-center gap-3">
-          <span className="tabular-nums text-[11px] text-muted-foreground">
+          <span className="tabular-nums font-mono text-[11px] text-muted-foreground">
             {String(content.trim().length)}/20000 字
           </span>
           <Button
@@ -93,7 +93,7 @@ function NoteEditor({
       {preview ? (
         <div
           data-testid="ai-note-preview"
-          className="prose-aurora min-h-[220px] rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
+          className="prose-aurora min-h-[220px] border border-[var(--line)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
         >
           <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>
             {deferredContent || '*（暂无正文）*'}
@@ -220,12 +220,14 @@ export function NotesPanel({ initialNoteId }: { initialNoteId?: string | undefin
     : `new-${String(draftNonce)}`
 
   return (
-    <Card padding="md" data-testid="ai-notes-panel" className="rounded-3xl space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <Card padding="md" data-testid="ai-notes-panel" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <FileText className="h-4 w-4 text-primary" />
-          <h2 className="font-display text-base font-bold text-foreground">知识库</h2>
-          <span className="tabular-nums text-xs text-muted-foreground">
+          <h2 className="font-mono text-xs font-bold tracking-wider text-foreground uppercase">
+            知识库
+          </h2>
+          <span className="tabular-nums font-mono text-xs text-muted-foreground">
             ({String(notes.length)}/200)
           </span>
           <Pill tone="success" data-testid="ai-notes-private-badge">
@@ -239,7 +241,7 @@ export function NotesPanel({ initialNoteId }: { initialNoteId?: string | undefin
         </Button>
       </div>
 
-      <div className="flex items-start gap-2 rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-3.5 py-2.5 text-xs text-muted-foreground">
+      <div className="flex items-start gap-2 border border-[var(--line)] bg-[var(--bg-input)] px-3.5 py-2.5 text-xs text-muted-foreground">
         <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
         <span>
           完全私密，仅自己可见，严格按本人隔离，绝不公开展示或进入社区搜索。这里存放你的 Markdown 参考资料，提问时 Copilot 会按需语义检索这里的文档（以及你的收藏与发帖）；命中片段仅随你本人的对话发送至模型服务。
@@ -250,14 +252,14 @@ export function NotesPanel({ initialNoteId }: { initialNoteId?: string | undefin
       {errorMsg && <Toast tone="danger" message={errorMsg} onClose={() => setErrorMsg(null)} />}
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <div className="space-y-2 lg:col-span-5" data-testid="ai-note-list">
+        <div className="space-y-1.5 lg:col-span-5" data-testid="ai-note-list">
           {notesQuery.isPending ? (
             <div className="space-y-2">
-              <Skeleton className="h-16 w-full rounded-2xl" />
-              <Skeleton className="h-16 w-full rounded-2xl" />
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
             </div>
           ) : notes.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] py-8 text-center text-xs text-muted-foreground">
+            <div className="border border-dashed border-[var(--line)] bg-[var(--bg-input)] py-8 text-center text-xs text-muted-foreground">
               暂无知识库文档，可在右侧编写或从 Copilot 回答一键存入知识库。
             </div>
           ) : (
@@ -277,12 +279,12 @@ export function NotesPanel({ initialNoteId }: { initialNoteId?: string | undefin
                   }}
                   className={
                     active
-                      ? 'w-full cursor-pointer rounded-2xl border border-[rgba(var(--accent-rgb),0.55)] bg-[var(--color-primary-soft)] px-3.5 py-2.5 text-left'
-                      : 'w-full cursor-pointer rounded-2xl border border-[var(--border-glass)] bg-[var(--bg-input)] px-3.5 py-2.5 text-left hover:bg-[var(--bg-surface-hover)]'
+                      ? 'w-full cursor-pointer border border-[var(--accent)] border-l-[3px] bg-[var(--bg-surface-hover)] px-3.5 py-2.5 text-left'
+                      : 'w-full cursor-pointer border border-[var(--line)] bg-[var(--bg-input)] px-3.5 py-2.5 text-left hover:bg-[var(--bg-surface-hover)]'
                   }
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-semibold text-foreground">{n.title}</span>
+                    <span className="truncate text-sm font-bold text-foreground">{n.title}</span>
                     {!n.enabled && <Pill tone="warning">已停用</Pill>}
                   </div>
                   <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{n.excerpt}</p>

@@ -34,43 +34,40 @@ export function Dialog({
   if (!open) return null
 
   const content = (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        onClick={onClose}
-        className="animate-kk-fade-in fixed inset-0 bg-black/60 backdrop-blur-md"
-      />
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ contain: 'layout style' }}
+    >
+      <div onClick={onClose} className="animate-kk-fade-in fixed inset-0 bg-black/70" />
       <div
         role="dialog"
         aria-modal="true"
         data-testid={testId}
         className={cn(
-          'glass-panel-strong animate-kk-scale-in relative z-10 w-full max-w-lg overflow-hidden rounded-3xl shadow-2xl',
+          'mono-panel-strong animate-kk-scale-in relative z-10 w-full max-w-lg overflow-hidden rounded-[2px]',
           className,
         )}
       >
-        <div
-          className="h-[2px] w-full"
-          style={{ background: 'var(--accent-gradient)' }}
-        />
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-glass)] px-6 py-4">
+        <div className="h-[2px] w-full bg-[var(--accent)]" />
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] bg-[var(--bg-surface)] px-5 py-4">
           <div>
-            <h2 className="font-display text-base font-bold text-foreground">{title}</h2>
+            <h2 className="font-display text-base font-bold tracking-tight text-foreground">
+              {title}
+            </h2>
             {description && (
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {description}
-              </p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center border border-[var(--line)] text-muted-foreground transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="p-6">{children}</div>
+        <div className="p-5">{children}</div>
       </div>
     </div>
   )
@@ -110,11 +107,11 @@ export function ConfirmDialog({
       <div className="space-y-5">
         <div className="text-sm leading-relaxed text-secondary-foreground">{description}</div>
         {error && (
-          <p className="rounded-xl border border-danger/35 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger">
+          <p className="border border-danger/45 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-danger">
             {error}
           </p>
         )}
-        <div className="flex justify-end gap-2.5">
+        <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose} disabled={pending}>
             {cancelLabel}
           </Button>

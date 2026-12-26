@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 export type Mention = { userId?: string | undefined; nickname?: string | undefined }
 
 const LINK_CLASS =
-  'rounded-md bg-[var(--color-primary-soft)] px-1 py-0.5 font-semibold text-primary transition-colors hover:underline underline-offset-2'
+  'border border-[rgba(var(--accent-rgb),0.45)] bg-[var(--color-primary-soft)] px-1 py-0.5 font-mono text-xs font-semibold text-primary transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]'
 
 export function MentionText({
   body,
