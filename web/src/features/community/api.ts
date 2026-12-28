@@ -136,10 +136,6 @@ export function useCreateCommunity() {
 export type MyCommunityStatus = OkData<'getMyCommunityStatus'>
 export type CommunityMember = NonNullable<OkData<'listCommunityMembers'>['items']>[number]
 export type CommunityBan = NonNullable<OkData<'listCommunityBans'>['items']>[number]
-export type CommunityHistoryEvent = NonNullable<
-  OkData<'listCommunityHistory'>['items']
->[number]
-export type AdminTerm = NonNullable<OkData<'listCommunityAdminHistory'>['items']>[number]
 export type UpdateCommunityInfoBody = RequestBody<'updateCommunityInfo'>
 export type TransferCommunityBody = RequestBody<'transferCommunityAdmin'>
 export type BanCommunityMemberBody = RequestBody<'banCommunityMember'>

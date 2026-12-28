@@ -7,6 +7,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 import top.katzenyasax.kuaikan.common.error.CommunityErrorCode;
@@ -28,43 +29,21 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
-/**
- * 社群的建、读与加入/退出。
- *
- * 没有 slug：社群名本身就是标识，name_key 是它的规范化形式（见 {@link NameKeys}）。
- * 名称创建后不可改——它成了 URL，改名等于让所有旧链接失效。
- *
- * 管理员（{@code owner_id}）的治理能力不在这里：编辑信息、转让、封禁、成员名单
- * 全部在 {@link CommunityGovernanceService}，因为那边每个方法都要先过一道
- * "调用者是不是当前管理员"的校验，混进来会让人分不清哪些是公开路径。
- * 这里只有两处与治理相交：创建社群写首条历史，加入社群查有效封禁。
- */
+/** 社群由不可变的名称标识，查询使用规范化的 name_key。 */
 @Service
 public class CommunityService {
 
     private static final Logger log = LoggerFactory.getLogger(CommunityService.class);
 
-    /**
-     * 排序标记，编进游标。**每个列表的标记必须不同**：
-     * 社群列表是 community-new，帖子列表是 post-new。
-     * 否则把一个列表的游标喂给另一个列表时，会被当成有效游标静默解析出错误结果。
-     */
+    /** 列表之间不能共用游标。 */
     private static final String SORT_NEW = "community-new";
 
     /** /mine 的排序标记：按加入时间倒序，与会话游标分开 */
     private static final String SORT_MINE = "mine";
 
-    /**
-     * 公开版「某人加入的社群」的排序标记。
-     *
-     * 查询结构与 /mine 完全一样，但游标标记必须另一个：
-     * 否则拿 A 的 /mine 游标去查 B 的列表也能“成功”，跳出一个
-     * 看起来正常实际跟前一次无关的页 —— 那是没有人能复现的 bug。
-     */
+    /** 公开列表与当前用户的社群列表使用不同标记。 */
     private static final String SORT_USER_JOINED = "user-joined";
 
     /** 封禁到期的展示格式。与响应里的其他时间字段不同：这是一句话里的时间 */
@@ -86,15 +65,7 @@ public class CommunityService {
         this.historyMapper = historyMapper;
     }
 
-    /**
-     * 建社群。
-     *
-     * 创建者同时成为**所有者**（t_community.owner_id）、**第一个成员**
-     * （t_community_member 一行）与首条编年史的操作人，member_count 从 1 起。
-     *
-     * 这几件事必须在同一个事务里：否则会出现"社群存在但没有所有者"、
-     * "所有者不是成员、无法发帖"或"社群在但历史里查不到它何时建立"的中间态。
-     */
+    /** 创建社群、添加首位成员和记录创建历史必须一起提交。 */
     @Transactional
     public CommunityDetail create(Long userId, CreateCommunityRequest req) {
         String name = req.name().trim();
@@ -129,7 +100,7 @@ public class CommunityService {
         }
 
         // 创建者成为第一个成员。与"加入"走同一条代码路径，不会出现两套插入逻辑
-        insertMember(community.getId(), userId);
+        memberMapper.insert(newMember(community.getId(), userId));
 
         // 首条编年史，与社群同一个事务：历史是"这个社群发生过什么"的事实，
         // 不能出现「社群在、但没人记得它是什么时候由谁建的」。
@@ -162,12 +133,6 @@ public class CommunityService {
         return new CommunityPage(items, next);
     }
 
-    /**
-     * 按名称取社群详情。名称经同一套规范化，所以 /c/FRONTEND 与 /c/frontend 等价。
-     *
-     * 不接收查看者身份：这是公开端点，网关的放行分支一律剥离身份，
-     * 传进来也永远是 null。响应里因此没有任何按人变化的字段（见 CommunityDetail）。
-     */
     public CommunityDetail getByName(String name) {
         return CommunityDetail.of(requireByName(name));
     }
@@ -184,12 +149,7 @@ public class CommunityService {
         return community;
     }
 
-    /**
-     * 加入社群。**幂等**：本来就是成员也返回成功，member_count 不变。
-     *
-     * 成员行与 member_count 在同一个本地事务里改（architecture §7：
-     * 每个计数只有一个写入者，community-service 是 member_count 的唯一写入者）。
-     */
+    /** 已有成员重复加入不增加计数。 */
     @Transactional
     public CommunityDetail join(Long userId, String name) {
         // 先用 FOR UPDATE 锁住社群行：成员变更的写路径必须先拿到这个锁，
@@ -227,13 +187,7 @@ public class CommunityService {
         return CommunityDetail.of(community);
     }
 
-    /**
-     * 退出社群。**幂等**：本来就不在社也返回成功。
-     *
-     * 所有者不能退出 —— 退出后会变成"不是成员的所有者"：不能发帖、社群也没人管。
-     * P7.1 起他有两条出路：先转让（{@code POST /communities/{name}/transfer}），
-     * 或者不管事了让社群停在那里。P2 时期这个缺口只能改库，现在有了转让。
-     */
+    /** 允许重复退出。所有者必须先转让社群。 */
     @Transactional
     public CommunityDetail leave(Long userId, String name) {
         Community community = requireByNameForUpdate(name);
@@ -255,23 +209,10 @@ public class CommunityService {
         return joinedCommunities(userId, cursor, limit, SORT_MINE);
     }
 
-    /**
-     * 指定用户已加入的社群（用户主页「社群」Tab，游客可读）。
-     *
-     * 与 {@link #mine} 是同一条查询（同一组索引 idx_user_joined），
-     * 区别只有两点：用户来自路径参数而不是 UserContext，且**不校验用户是否存在**——
-     * 校验意味着同步调 user-service，读路径不允许（ADR 0005）。
-     */
     public CommunityPage userCommunities(Long userId, String cursor, Integer limit) {
         return joinedCommunities(userId, cursor, limit, SORT_USER_JOINED);
     }
 
-    /**
-     * 我 / 他加入的社群。按加入时间倒序，游标分页。
-     *
-     * 顺序以成员行的 joined_at 为准（不是社群的创建时间）——"我刚加的"应该在前面。
-     * 游标里存的是成员行 id，与社群列表的游标含义不同，所以两者的排序标记也不同。
-     */
     private CommunityPage joinedCommunities(Long userId, String cursor, Integer limit, String sort) {
         int size = Paging.normalizeLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, sort);
@@ -302,11 +243,7 @@ public class CommunityService {
         return new CommunityPage(items, next);
     }
 
-    /**
-     * 待插入的成员行。**id 留空**，由 BaseMapper.insert 按服务配置的
-     * ID_WORKER_ID 分配 —— 自己生成会绕开那个分配，而 worker-id 冲突
-     * 要等到写入时才暴露。
-     */
+    /** 成员 ID 由持久层生成。 */
     private CommunityMember newMember(Long communityId, Long userId) {
         CommunityMember row = new CommunityMember();
         row.setCommunityId(communityId);
@@ -317,23 +254,7 @@ public class CommunityService {
         return row;
     }
 
-    private void insertMember(Long communityId, Long userId) {
-        memberMapper.insert(newMember(communityId, userId));
-    }
-
-    /**
-     * 内部查询：这个用户是不是这个社群的成员，以及管理/封禁状态。
-     *
-     * 不加行锁、不开事务：纯读，而且调用方（发帖校验）需要的是"此刻大概是什么状态"，
-     * 强一致到毫秒没有意义 —— 用户退出社群的瞬间正好发出一个帖子，允许它成功。
-     *
-     * 判断顺序：**所有者 → 封禁 → 成员行**。
-     *   - 所有者一定算成员、一定不算被封禁（封禁管理员是 41008，不可能写入）：
-     *     owner_id 是社群属性，不依赖成员行这个不变量，
-     *     "所有者不能发帖"是荒谬的失败模式，不值得为省一次判断去赌数据一致性。
-     *   - 被封禁一律 member=false：即使脏数据里还留着 status=1 的成员行，
-     *     封禁也必须赢 —— 否则封禁就成了一条可以绕过的建议。
-     */
+    /** 先看所有者，再判封禁，最后查成员记录。封禁优先于残留的成员状态。 */
     public MembershipResponse membership(Long communityId, Long userId) {
         CommunityMapper.MembershipStateRow state = communityMapper.selectMembershipStateById(communityId, userId);
         if (state == null || state.communityStatus() == null || Community.STATUS_NORMAL != state.communityStatus()) {
@@ -351,12 +272,7 @@ public class CommunityService {
         return MembershipResponse.of(true, state.memberRole(), false);
     }
 
-    /**
-     * 加行锁的按名查找，供成员变更写路径使用。
-     *
-     * {@link CommunityGovernanceService} 也用它：治理写路径（封禁要移出成员并扣计数）
-     * 与加入/退出是同一类临界区，必须抢同一把锁。
-     */
+    /** 所有成员写操作都先锁社群行。 */
     public Community requireByNameForUpdate(String name) {
         Community community = communityMapper.selectByNameKeyForUpdate(NameKeys.of(name));
         if (community == null) {
@@ -365,21 +281,7 @@ public class CommunityService {
         return community;
     }
 
-    private Community requireById(Long id) {
-        Community community = communityMapper.selectById(id);
-        if (community == null) {
-            throw new BizException(CommunityErrorCode.COMMUNITY_NOT_FOUND);
-        }
-        return community;
-    }
-
-    /**
-     * 41006 的 message：把封禁原因与到期情况讲清楚。
-     *
-     * 只说"你已被封禁"的话，用户唯一能做的就是去问管理员；而管理员自己也不一定记得
-     * 封到什么时候。这里拼在 message 里，前端直接原样展示（业务码仍是 41006）。
-     * 时间按机器时区（Asia/Shanghai）格式化成分钟级——秒对用户没有意义。
-     */
+    /** 封禁提示直接展示给用户，包含原因与到期时间。 */
     private static String banMessage(CommunityBan ban) {
         StringBuilder message = new StringBuilder(CommunityErrorCode.COMMUNITY_BANNED.message());
         if (ban.getReason() != null && !ban.getReason().isBlank()) {

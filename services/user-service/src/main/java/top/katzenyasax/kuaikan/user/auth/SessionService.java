@@ -18,7 +18,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 @Service
 public class SessionService {
@@ -210,23 +209,6 @@ public class SessionService {
         if (total > 0) {
             log.info("已清理 {} 条过期 refresh_token", total);
         }
-    }
-
-    public int deleteExpiredBefore(LocalDateTime before) {
-        return refreshTokenMapper.delete(new LambdaQueryWrapper<RefreshToken>()
-                .lt(RefreshToken::getExpiresAt, before));
-    }
-
-    /** 该用户仍有效的 access token 数量（会先剔除过期成员） */
-    public long activeAccessCount(Long userId) {
-        String key = AuthKeys.userAccessJtis(userId);
-        pruneExpiredJtis(key);
-        Long size = redis.opsForZSet().zCard(key);
-        return size == null ? 0 : size;
-    }
-
-    public Long ttlOf(String jti) {
-        return redis.getExpire(AuthKeys.session(jti), TimeUnit.SECONDS);
     }
 
     static void warnReplay(String familyId, String jti) {

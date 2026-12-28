@@ -36,14 +36,14 @@ public class RerankClient {
 
     public RerankClient(ObjectMapper json, SearchProperties props) {
         this.json = json;
-        this.config = props.getRerank();
+        this.config = props.rerank();
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(config.getConnectTimeout())
+                .connectTimeout(config.connectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(config.getReadTimeout());
-        String baseUrl = config.getBaseUrl() == null ? "" : config.getBaseUrl().replaceAll("/+$", "");
+        factory.setReadTimeout(config.readTimeout());
+        String baseUrl = config.baseUrl() == null ? "" : config.baseUrl().replaceAll("/+$", "");
         this.rest = RestClient.builder()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
@@ -51,7 +51,7 @@ public class RerankClient {
     }
 
     public boolean isEnabled() {
-        return config.isEnabled() && config.getBaseUrl() != null && !config.getBaseUrl().isBlank();
+        return config.enabled() && config.baseUrl() != null && !config.baseUrl().isBlank();
     }
 
     /** 调用 TEI /rerank 对候选文本打分并按精排分降序返回 */

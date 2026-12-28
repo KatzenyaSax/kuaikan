@@ -10,7 +10,6 @@ import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 import top.katzenyasax.kuaikan.common.mq.Topics;
 import top.katzenyasax.kuaikan.common.mq.UserProfileUpdated;
-import top.katzenyasax.kuaikan.common.outbox.OutboxEvent;
 import top.katzenyasax.kuaikan.common.outbox.OutboxMapper;
 import top.katzenyasax.kuaikan.user.domain.User;
 import top.katzenyasax.kuaikan.user.mapper.UserMapper;
@@ -19,7 +18,6 @@ import top.katzenyasax.kuaikan.user.service.UserSummaryCache;
 import top.katzenyasax.kuaikan.user.web.dto.UpdateProfileRequest;
 import top.katzenyasax.kuaikan.user.web.dto.UserProfile;
 
-import java.time.LocalDateTime;
 import java.util.UUID;
 
 /**
@@ -113,18 +111,6 @@ public class ProfileService {
                 String.valueOf(userId),
                 nickname);
 
-        OutboxEvent row = new OutboxEvent();
-        row.setEventId(event.eventId());
-        row.setTopic(Topics.USER_PROFILE_UPDATED);
-        try {
-            row.setPayload(objectMapper.writeValueAsString(event));
-        } catch (Exception e) {
-            // 序列化失败说明契约本身有问题，不能静默吞掉：整个事务回滚
-            throw new IllegalStateException("事件序列化失败", e);
-        }
-        row.setStatus(OutboxEvent.STATUS_PENDING);
-        row.setRetryCount(0);
-        row.setNextRetryAt(LocalDateTime.now());
-        outboxMapper.insert(row);
+        outboxMapper.enqueue(Topics.USER_PROFILE_UPDATED, event.eventId(), event, objectMapper);
     }
 }

@@ -9,7 +9,6 @@ import top.katzenyasax.kuaikan.user.web.dto.UserSummary;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,12 +67,6 @@ public class UserSummaryCache {
     public void evict(Long userId) {
         if (userId != null) {
             cache.invalidate(userId);
-        }
-    }
-
-    public void evictAll(Collection<Long> userIds) {
-        if (userIds != null && !userIds.isEmpty()) {
-            cache.invalidateAll(userIds);
         }
     }
 }

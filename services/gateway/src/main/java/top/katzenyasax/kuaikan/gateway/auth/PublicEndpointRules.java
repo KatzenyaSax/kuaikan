@@ -26,7 +26,6 @@ public class PublicEndpointRules {
 
     private final Map<String, Set<String>> exactByMethod;
     private final List<Rule> regexRules;
-    private final List<String> rawList;
 
     public PublicEndpointRules(GatewayAuthProperties props) {
         Map<String, Set<String>> exactMap = new HashMap<>();
@@ -52,10 +51,9 @@ public class PublicEndpointRules {
         exactMap.forEach((k, v) -> frozenExact.put(k, Set.copyOf(v)));
         this.exactByMethod = Map.copyOf(frozenExact);
         this.regexRules = List.copyOf(regexList);
-        this.rawList = List.copyOf(allRaw);
         log.info("游客放行规则已加载 {} 条（精确 {} 组，正则 {} 条）",
-                this.rawList.size(), this.exactByMethod.size(), this.regexRules.size());
-        for (String r : this.rawList) {
+                allRaw.size(), this.exactByMethod.size(), this.regexRules.size());
+        for (String r : allRaw) {
             log.info("  放行 {}", r);
         }
     }
@@ -122,10 +120,5 @@ public class PublicEndpointRules {
             }
         }
         return false;
-    }
-
-    /** 供校验脚本/健康检查读取 */
-    public List<String> rawRules() {
-        return rawList;
     }
 }

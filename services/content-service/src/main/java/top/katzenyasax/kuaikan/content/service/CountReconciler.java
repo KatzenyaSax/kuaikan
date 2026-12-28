@@ -9,11 +9,13 @@ import top.katzenyasax.kuaikan.common.api.Result;
 import top.katzenyasax.kuaikan.content.feign.InteractionCountClient;
 import top.katzenyasax.kuaikan.content.feign.TargetCountView;
 import top.katzenyasax.kuaikan.content.mapper.CountReconcileMapper;
+import top.katzenyasax.kuaikan.content.mapper.CountReconcileMapper.CountRow;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 public class CountReconciler {
@@ -34,7 +36,6 @@ public class CountReconciler {
         this.tx = tx;
     }
 
-    /** 每 10 分钟一次。P7 换 XXL-Job（多实例、可观测） */
     @Scheduled(fixedDelayString = "${kuaikan.reconcile.interval:10m}")
     public void scheduled() {
         try {
@@ -44,32 +45,10 @@ public class CountReconciler {
         }
     }
 
-    /**
-     * 全量对账：只对与真值有偏差的行执行 UPDATE（稳态零写库），单批次共事务提交。
-     */
+    /** 按 ID 分页读内容库，向互动服务批量查询事实计数。每批只写回有差异的行。 */
     public Map<String, Object> reconcileAll() {
         long start = System.currentTimeMillis();
-        int fixed = 0;
-
-        long cursor = 0;
-        while (true) {
-            List<CountReconcileMapper.PostCountRow> rows = mapper.pagePostCounts(cursor, BATCH);
-            if (rows.isEmpty()) {
-                break;
-            }
-            fixed += reconcilePostsBatch(rows);
-            cursor = rows.get(rows.size() - 1).id();
-        }
-
-        cursor = 0;
-        while (true) {
-            List<CountReconcileMapper.CommentCountRow> rows = mapper.pageCommentCounts(cursor, BATCH);
-            if (rows.isEmpty()) {
-                break;
-            }
-            fixed += reconcileCommentsBatch(rows);
-            cursor = rows.get(rows.size() - 1).id();
-        }
+        int fixed = reconcile("post") + reconcile("comment");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("fixed", fixed);
@@ -78,74 +57,56 @@ public class CountReconciler {
         return result;
     }
 
-    private int reconcilePostsBatch(List<CountReconcileMapper.PostCountRow> rows) {
-        List<Long> ids = rows.stream().map(CountReconcileMapper.PostCountRow::id).toList();
-        Map<Long, TargetCountView> truth = fetchTruth("post", ids);
-        if (truth == null) {
-            return 0;
-        }
-        List<long[]> diffs = new ArrayList<>();
-        for (CountReconcileMapper.PostCountRow r : rows) {
-            TargetCountView v = truth.get(r.id());
-            long like = v == null ? 0 : v.likeCount();
-            long fav = v == null ? 0 : v.favoriteCount();
-            if (r.likeCount() != like || r.favoriteCount() != fav) {
-                diffs.add(new long[]{r.id(), like, fav});
+    private int reconcile(String type) {
+        boolean posts = type.equals("post");
+        long cursor = 0;
+        int fixed = 0;
+        while (true) {
+            List<CountRow> rows = posts
+                    ? mapper.pagePostCounts(cursor, BATCH)
+                    : mapper.pageCommentCounts(cursor, BATCH);
+            if (rows.isEmpty()) {
+                return fixed;
+            }
+            cursor = rows.getLast().id();
+
+            Map<Long, TargetCountView> truth = fetchTruth(type, rows);
+            if (truth == null) {
+                continue; // 上游不可用时跳过整批，等下一轮再对账。
+            }
+
+            List<CountRow> changes = new ArrayList<>();
+            for (CountRow row : rows) {
+                TargetCountView actual = truth.get(row.id());
+                long likes = actual == null ? 0 : actual.likeCount();
+                long favorites = posts && actual != null ? actual.favoriteCount() : 0;
+                if (row.likeCount() != likes || row.favoriteCount() != favorites) {
+                    changes.add(new CountRow(row.id(), likes, favorites));
+                }
+            }
+            if (!changes.isEmpty()) {
+                fixed += tx.execute(status -> applyChanges(posts, changes));
             }
         }
-        if (diffs.isEmpty()) {
-            return 0;
-        }
-        Integer updated = tx.execute(status -> {
-            int count = 0;
-            for (long[] d : diffs) {
-                count += mapper.overwritePostCounts(d[0], d[1], d[2]);
-            }
-            return count;
-        });
-        return updated == null ? 0 : updated;
     }
 
-    private int reconcileCommentsBatch(List<CountReconcileMapper.CommentCountRow> rows) {
-        List<Long> ids = rows.stream().map(CountReconcileMapper.CommentCountRow::id).toList();
-        Map<Long, TargetCountView> truth = fetchTruth("comment", ids);
-        if (truth == null) {
-            return 0;
+    private int applyChanges(boolean posts, List<CountRow> changes) {
+        int updated = 0;
+        for (CountRow row : changes) {
+            updated += posts
+                    ? mapper.overwritePostCounts(row.id(), row.likeCount(), row.favoriteCount())
+                    : mapper.overwriteCommentLikeCount(row.id(), row.likeCount());
         }
-        List<long[]> diffs = new ArrayList<>();
-        for (CountReconcileMapper.CommentCountRow r : rows) {
-            TargetCountView v = truth.get(r.id());
-            long like = v == null ? 0 : v.likeCount();
-            if (r.likeCount() != like) {
-                diffs.add(new long[]{r.id(), like});
-            }
-        }
-        if (diffs.isEmpty()) {
-            return 0;
-        }
-        Integer updated = tx.execute(status -> {
-            int count = 0;
-            for (long[] d : diffs) {
-                count += mapper.overwriteCommentLikeCount(d[0], d[1]);
-            }
-            return count;
-        });
-        return updated == null ? 0 : updated;
+        return updated;
     }
 
-    private Map<Long, TargetCountView> fetchTruth(String type, List<Long> ids) {
-        StringBuilder sb = new StringBuilder(ids.size() * 26);
-        for (Long id : ids) {
-            if (sb.length() > 0) {
-                sb.append(',');
-            }
-            sb.append(type).append(':').append(id);
-        }
+    private Map<Long, TargetCountView> fetchTruth(String type, List<CountRow> rows) {
+        String targets = rows.stream().map(row -> type + ":" + row.id()).collect(Collectors.joining(","));
         Result<List<TargetCountView>> result;
         try {
-            result = countClient.counts(sb.toString());
+            result = countClient.counts(targets);
         } catch (Exception e) {
-            log.error("对账取真值失败 type={} 批量={}", type, ids.size(), e);
+            log.error("对账取真值失败 type={} 批量={}", type, rows.size(), e);
             return null;
         }
         if (result == null || result.data() == null) {

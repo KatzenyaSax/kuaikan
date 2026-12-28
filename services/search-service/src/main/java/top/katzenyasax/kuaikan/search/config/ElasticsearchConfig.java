@@ -38,12 +38,12 @@ public class ElasticsearchConfig {
     public RestClient elasticsearchRestClient(SearchProperties props) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(props.getConnectTimeout())
+                .connectTimeout(props.connectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(props.getReadTimeout());
+        factory.setReadTimeout(props.readTimeout());
         return RestClient.builder()
-                .baseUrl(props.getElasticsearchUri())
+                .baseUrl(props.elasticsearchUri())
                 .requestFactory(factory)
                 .build();
     }

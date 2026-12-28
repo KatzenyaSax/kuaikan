@@ -11,18 +11,16 @@ import top.katzenyasax.kuaikan.ai.web.dto.NoteDetailView;
 import top.katzenyasax.kuaikan.ai.web.dto.NoteSummaryView;
 import top.katzenyasax.kuaikan.ai.web.dto.NoteUpsertRequest;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.error.AiErrorCode;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 import top.katzenyasax.kuaikan.common.mq.NoteChanged;
 import top.katzenyasax.kuaikan.common.mq.Topics;
-import top.katzenyasax.kuaikan.common.outbox.OutboxEvent;
 import top.katzenyasax.kuaikan.common.outbox.OutboxMapper;
 
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -57,7 +55,7 @@ public class AiNoteService {
         int size = limit == null ? 20 : Math.max(1, Math.min(limit, 50));
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_NOTE);
         LocalDateTime cursorTs = c == null ? null
-                : LocalDateTime.ofInstant(Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
+                : Paging.fromMillis(c.timestampMillis());
         Long cursorId = c == null ? null : c.id();
 
         List<AiNoteMapper.NoteSummaryRow> rows =
@@ -216,18 +214,7 @@ public class AiNoteService {
                 System.currentTimeMillis(),
                 String.valueOf(noteId),
                 String.valueOf(ownerId));
-        OutboxEvent row = new OutboxEvent();
-        row.setEventId(eventId);
-        row.setTopic(Topics.NOTE_CHANGED);
-        try {
-            row.setPayload(objectMapper.writeValueAsString(event));
-        } catch (Exception e) {
-            throw new IllegalStateException("序列化 NoteChanged 失败", e);
-        }
-        row.setStatus(OutboxEvent.STATUS_PENDING);
-        row.setRetryCount(0);
-        row.setNextRetryAt(LocalDateTime.now());
-        outboxMapper.insert(row);
+        outboxMapper.enqueue(Topics.NOTE_CHANGED, eventId, event, objectMapper);
     }
 
     private AiNote requireOwned(Long ownerId, Long noteId) {
@@ -279,6 +266,6 @@ public class AiNoteService {
 
     private static long toMillis(LocalDateTime dt) {
         if (dt == null) return System.currentTimeMillis();
-        return dt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        return Paging.toMillis(dt);
     }
 }

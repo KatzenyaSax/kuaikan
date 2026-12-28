@@ -7,15 +7,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
@@ -23,7 +21,6 @@ import top.katzenyasax.kuaikan.common.error.ContentErrorCode;
 import top.katzenyasax.kuaikan.common.mq.PostCreated;
 import top.katzenyasax.kuaikan.common.mq.PostDeleted;
 import top.katzenyasax.kuaikan.common.mq.Topics;
-import top.katzenyasax.kuaikan.common.outbox.OutboxEvent;
 import top.katzenyasax.kuaikan.common.outbox.OutboxMapper;
 import top.katzenyasax.kuaikan.content.config.ContentProperties;
 import top.katzenyasax.kuaikan.content.domain.Post;
@@ -45,38 +42,20 @@ public class PostService {
     /** 排序标记，编进游标。P5 若加热度排序，各排序各自解释自己的游标 */
     private static final String SORT_NEW = "post-new";
 
-    /**
-     * 单作者时间线的排序标记。**与社群时间线必须不同**：
-     * 两者的 SQL 形状一样、数据源一样，但列表语义不同 ——
-     * 把一个作者的游标喂给社群列表（或反过来）是调用方写错了，
-     * 应该明确报 40010，而不是静默按另一套过滤条件解释出一段歪掉的数据。
-     */
+    /** 每种列表使用独立的游标标记。 */
     private static final String SORT_AUTHOR = "author-posts";
 
     /** 多作者时间线（/following 全部关注）的排序标记 */
     private static final String SORT_BY_AUTHORS = "authors-posts";
 
-    /**
-     * 内部全量索引游标的排序标记。
-     *
-     * 与所有对外列表都不同：拿对外列表的游标喂给全量回填（或反过来）
-     * 会被 CursorCodec 明确报 40010，而不是静默按另一套顺序翻出一段歪数据。
-     */
+    /** 内部全量索引使用独立游标。 */
     private static final String SORT_SEARCH_INDEX = "post-search-index";
-
-    private static final int DEFAULT_LIMIT = 20;
-    private static final int MAX_LIMIT = 50;
 
     /** 内部全量回填默认页大小（P6 方案 §4.3 的 200）；上限 500 防止一次拉爆内存 */
     private static final int DEFAULT_INDEX_LIMIT = 200;
     private static final int MAX_INDEX_LIMIT = 500;
 
-    /**
-     * {@code POST /posts/batch} 的单次上限（p55-social.md §3.3）。
-     *
-     * 50 = 「我的收藏」一屏的翻页上限：一次请求只能补一页的帖子摘要，
-     * 放大批量就会把一次收藏列表刷成一次全量帖子拉取。
-     */
+    /** 收藏列表每次最多补齐一页帖子。 */
     private static final int MAX_BATCH_IDS = 50;
 
     private final PostMapper postMapper;
@@ -100,9 +79,7 @@ public class PostService {
         this.transactionTemplate = transactionTemplate;
     }
 
-    /**
-     * 发帖：远程成员校验在事务外，本地写帖 + outbox 由 TransactionTemplate 包成短事务。
-     */
+    /** 先在事务外校验成员身份，再将帖子和事件一起提交。 */
     public PostDetail create(Long userId, CreatePostRequest req) {
         // 判断顺序钉在 MembershipGuard 里：41001 → 41006（被封禁）→ 41004
         MembershipGuard.requireCanWrite(membershipClient, req.communityId(), userId, "发帖", log);
@@ -125,31 +102,7 @@ public class PostService {
         return PostDetail.of(post);
     }
 
-    /**
-     * 删帖。作者可以删自己的帖子；P7 起**本社群管理员可以删本社群内的任意帖子**。
-     *
-     * <b>软删，且事件与删除同事务</b>：搜索索引是派生读模型，删帖必须发
-     * {@code PostDeleted} —— 否则会出现「搜得到但点进去 404」的脏数据。
-     *
-     * <b>只有真的改了行才发事件</b>：重复删、并发双删都返回幂等成功，
-     * 但 {@code UPDATE ... WHERE status = 1} 影响 0 行时不写 outbox，
-     * 避免同一事实被重复广播（消费方虽然幂等，但没必要制造噪音）。
-     *
-     * <h2>事务边界：本方法刻意不带 {@code @Transactional}</h2>
-     *
-     * 非作者路径要先问 community-service「你是不是这个社群的管理员」——
-     * 把一次最坏 500ms 的远程调用包在事务里，等于让数据库连接陪着等，
-     * 并发一上来就把连接池耗光（与 {@code CommentService.create} 同一取舍）。
-     * 所以：权限查询在**事务外**，本地软删 + {@code PostDeleted} outbox 由
-     * {@link TransactionTemplate} 显式包成一个短事务（{@link #softDelete}）。
-     *
-     * 代价是「确认是管理员」与「改到行」之间有一个窗口（例如这期间管理员刚好被转让）。
-     * 后果只是这一次删除越过了一次刚发生的权限变更，可接受；把远程调用塞进事务
-     * 是更确定的伤害。
-     *
-     * <b>作者删自己完全不看 community</b>：{@code authorId.equals(userId)} 直接放行，
-     * 零额外跨服务调用——最热的那条路径不允许变慢。
-     */
+    /** 本人可删自己的帖子，删除他人的帖子需要社群管理员权限。 */
     public void delete(Long userId, Long postId) {
         Post post = postMapper.selectMetaById(postId);
         // 已删除的帖子对外一律「不存在」，不区分 404 与 403
@@ -184,14 +137,14 @@ public class PostService {
                 UUID.randomUUID().toString(),
                 System.currentTimeMillis(),
                 String.valueOf(postId));
-        enqueue(Topics.POST_DELETED, event.eventId(), event);
+        outboxMapper.enqueue(Topics.POST_DELETED, event.eventId(), event, objectMapper);
 
         log.info("帖子已删除 id={} operatorId={}", postId, userId);
     }
 
     /** 全站最新帖。首页"最新帖子"用，游客可读 */
     public List<PostSummary> listLatest(Integer limit) {
-        return postMapper.latestPosts(normalizeLimit(limit)).stream().map(PostSummary::of).toList();
+        return postMapper.latestPosts(Paging.normalizeLimit(limit)).stream().map(PostSummary::of).toList();
     }
 
     public PostDetail getById(Long postId) {
@@ -221,19 +174,7 @@ public class PostService {
         return freshCount == null ? 0 : freshCount;
     }
 
-    /**
-     * 帖子时间线。游客可读。
-     *
-     * P5.5 起支持 {@code communityId} 或 {@code authorId}（二选一）：
-     * 前者是 P2 既有行为（游标格式与游标标记都没变，零破坏），
-     * 后者是用户主页「ta 发的帖子」与 /following 单人筛选。
-     *
-     * P2 只实现 {@code sort=new}，其他值**明确拒绝**（40010）而不是静默降级：
-     * 静默降级会把 bug 藏起来，P5 上线热度排序时无法证明它真的生效了。
-     *
-     * 翻页的正确性靠游标的复合键：单列时间戳在"翻页过程中有人发帖"时
-     * 会重复或跳过。verify-p2.sh 的 L2 有一条专门造这个场景的断言。
-     */
+    /** 按社群或作者查询，当前只支持最新排序。 */
     public PostPage list(Long communityId, Long authorId, String sort, String cursor, Integer limit) {
         // 二选一，且必须选一个。两者都空 = 没说要查谁的帖子；两者都传 = 调用方
         // 以为能做交集（本接口不支持）。两种都是调用方写错，统一 40010，不静默挑一个。
@@ -248,23 +189,17 @@ public class PostService {
         if (!"new".equals(effectiveSort)) {
             throw new BizException(CommonErrorCode.PARAM_INVALID, "暂不支持该排序方式");
         }
-        int size = normalizeLimit(limit);
+        int size = Paging.normalizeLimit(limit);
         return (authorId != null)
                 ? authorPage(authorId, cursor, size)
                 : communityPage(communityId, cursor, size);
     }
 
-    /**
-     * 某个作者的帖子（游客可读；用户主页「ta 发的帖子」与 /following 单人筛选）。
-     *
-     * 与社群时间线共用「多取一条判下一页」的写法，只换了过滤条件与游标标记；
-     * 响应仍是同一份 {@link PostPage}，前端不需要第二套映射。
-     */
     private PostPage authorPage(Long authorId, String cursor, int size) {
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_AUTHOR);
         List<Post> rows = (c == null)
                 ? postMapper.firstPageByAuthor(authorId, size + 1)
-                : postMapper.pageAfterByAuthor(authorId, toLocalDateTime(c), c.id(), size + 1);
+                : postMapper.pageAfterByAuthor(authorId, Paging.fromMillis(c.timestampMillis()), c.id(), size + 1);
         return toPage(rows, size, SORT_AUTHOR);
     }
 
@@ -274,38 +209,25 @@ public class PostService {
         // 多取一条用来判断有没有下一页，省掉一次 count 查询
         List<Post> rows = (c == null)
                 ? postMapper.firstPage(communityId, size + 1)
-                : postMapper.pageAfter(communityId, toLocalDateTime(c), c.id(), size + 1);
+                : postMapper.pageAfter(communityId, Paging.fromMillis(c.timestampMillis()), c.id(), size + 1);
         return toPage(rows, size, SORT_NEW);
     }
 
-    /**
-     * 一批作者的帖子（{@code /following} 的「全部关注」）。**需要登录**，由控制层把关。
-     *
-     * 空列表直接返回空页：前端在「还没关注任何人」时不该被迫先判断一次，
-     * 也不该因为发了一个空 IN 而拿到 500。
-     */
+    /** 没有关注任何作者时直接返回空页。 */
     public PostPage listByAuthors(PostsByAuthorsRequest req) {
         List<Long> authorIds = parseIds(req.authorIds(), contentProperties.getMaxAuthorIds(), "作者");
         if (authorIds.isEmpty()) {
             return new PostPage(List.of(), null);
         }
-        int size = normalizeLimit(req.limit());
+        int size = Paging.normalizeLimit(req.limit());
         CursorCodec.Cursor c = CursorCodec.decode(req.cursor(), SORT_BY_AUTHORS);
         List<Post> rows = (c == null)
                 ? postMapper.firstPageByAuthors(authorIds, size + 1)
-                : postMapper.pageAfterByAuthors(authorIds, toLocalDateTime(c), c.id(), size + 1);
+                : postMapper.pageAfterByAuthors(authorIds, Paging.fromMillis(c.timestampMillis()), c.id(), size + 1);
         return toPage(rows, size, SORT_BY_AUTHORS);
     }
 
-    /**
-     * 批量查帖子摘要（{@code POST /posts/batch}，「我的收藏」用）。**需要登录**，由控制层把关。
-     *
-     * <b>只返回存在且未删除（{@code status = 1}）的</b>：前端把返回结果做成
-     * {@code Map<postId, PostSummary>}，缺席的 postId 就判定为「该帖子已被删除」，
-     * 渲染灰色占位并提供取消收藏入口（p55-social.md §3.3）。
-     *
-     * 空 / null 列表直接返回空列表：收藏列表为空时前端不必先判一下再发请求。
-     */
+    /** 仅返回可见帖子。收藏页会将缺席的 ID 显示为已删帖。 */
     public List<PostSummary> batch(BatchPostsRequest req) {
         List<Long> ids = parseIds(req.ids(), MAX_BATCH_IDS, "帖子");
         if (ids.isEmpty()) {
@@ -314,13 +236,7 @@ public class PostService {
         return postMapper.selectByIdsNormal(ids).stream().map(PostSummary::of).toList();
     }
 
-    /**
-     * 字符串雪花 id → 正 Long，去重保序，超过上限报 40010。
-     *
-     * 非法数字、非正整数一律 40010：静默丢弃非法项会让前端误以为
-     * 「这些帖子/作者本来就不存在」，那是最难查的一类 bug（列表看起来只是少了点东西）。
-     * null / 空列表返回空集，交给调用方返回空结果。
-     */
+    /** 忽略空值，按首次出现顺序去重，非法 ID 直接报错。 */
     private List<Long> parseIds(List<String> raw, int max, String label) {
         Set<Long> unique = new LinkedHashSet<>();
         if (raw == null) {
@@ -348,16 +264,7 @@ public class PostService {
         return new ArrayList<>(unique);
     }
 
-    /**
-     * 全量拉帖（P6.1 内部接口）。给 search-service 重建索引用。
-     *
-     * <b>按 id 升序的游标分页</b>：id 单调且不变，一次全量遍历不重不漏。
-     * 游标不透明（Base64 编码，前端/调用方不许解析）；排序标记独立，
-     * 拿错列表的游标会被明确拒绝。
-     *
-     * {@code limit} 默认 200、上限 500：回填是服务对服务的批量读，
-     * 单批太小会把一次全量变成上百次往返，太大则单次响应可达数十 MB。
-     */
+    /** 搜索重建按 ID 取可见帖子，使用单独的批量上限。 */
     public PageResult<InternalSearchPostItem> indexPage(String cursor, Integer limit) {
         int size = normalizeIndexLimit(limit);
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_SEARCH_INDEX);
@@ -370,7 +277,7 @@ public class PostService {
         String next = null;
         if (rows.size() > size) {
             Post last = rows.get(size - 1);
-            next = CursorCodec.encode(SORT_SEARCH_INDEX, toMillis(last), last.getId());
+            next = CursorCodec.encode(SORT_SEARCH_INDEX, Paging.toMillis(last.getCreatedAt()), last.getId());
         }
         return PageResult.of(items, next);
     }
@@ -384,24 +291,9 @@ public class PostService {
         String next = null;
         if (rows.size() > size) {
             Post last = rows.get(size - 1);
-            next = CursorCodec.encode(sort, toMillis(last), last.getId());
+            next = CursorCodec.encode(sort, Paging.toMillis(last.getCreatedAt()), last.getId());
         }
         return new PostPage(items, next);
-    }
-
-    private static LocalDateTime toLocalDateTime(CursorCodec.Cursor c) {
-        return LocalDateTime.ofInstant(Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
-    }
-
-    private static long toMillis(Post post) {
-        return post.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-    }
-
-    private static int normalizeLimit(Integer limit) {
-        if (limit == null || limit <= 0) {
-            return DEFAULT_LIMIT;
-        }
-        return Math.min(limit, MAX_LIMIT);
     }
 
     private static int normalizeIndexLimit(Integer limit) {
@@ -411,10 +303,7 @@ public class PostService {
         return Math.min(limit, MAX_INDEX_LIMIT);
     }
 
-    /**
-     * 发帖事件。快照进载荷（含完整正文），消费方不回查 content。
-     * 序列化失败直接抛，让整个发帖事务回滚 —— 宁可发帖失败，也不要「帖子在但索引永远不知道」。
-     */
+    /** 索引使用发布时的完整正文快照。 */
     private void enqueuePostCreated(Post post) {
         PostCreated event = new PostCreated(
                 UUID.randomUUID().toString(),
@@ -424,24 +313,7 @@ public class PostService {
                 String.valueOf(post.getAuthorId()),
                 post.getTitle(),
                 post.getBody(),
-                toMillis(post));
-        enqueue(Topics.POST_CREATED, event.eventId(), event);
-    }
-
-    /** 写一条 outbox 行。调用方保证它在业务事务内 */
-    private void enqueue(String topic, String eventId, Object event) {
-        OutboxEvent row = new OutboxEvent();
-        row.setEventId(eventId);
-        row.setTopic(topic);
-        try {
-            row.setPayload(objectMapper.writeValueAsString(event));
-        } catch (Exception e) {
-            // 序列化失败说明契约本身有问题，不能静默吞掉：整个事务回滚
-            throw new IllegalStateException("事件序列化失败", e);
-        }
-        row.setStatus(OutboxEvent.STATUS_PENDING);
-        row.setRetryCount(0);
-        row.setNextRetryAt(LocalDateTime.now());
-        outboxMapper.insert(row);
+                Paging.toMillis(post.getCreatedAt()));
+        outboxMapper.enqueue(Topics.POST_CREATED, event.eventId(), event, objectMapper);
     }
 }

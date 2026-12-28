@@ -26,8 +26,8 @@ public class WebClientConfig {
                 .evictInBackground(Duration.ofSeconds(30))
                 .build();
         HttpClient httpClient = HttpClient.create(provider)
-                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) props.getConnectTimeoutMs())
-                .responseTimeout(Duration.ofMillis(props.getTurnTimeoutMs()));
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) props.connectTimeoutMs())
+                .responseTimeout(Duration.ofMillis(props.turnTimeoutMs()));
 
         ExchangeStrategies strategies = ExchangeStrategies.builder()
                 .codecs(c -> c.defaultCodecs().maxInMemorySize(4 * 1024 * 1024))

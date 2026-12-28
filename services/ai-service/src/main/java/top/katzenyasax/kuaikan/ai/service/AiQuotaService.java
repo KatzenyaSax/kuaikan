@@ -97,7 +97,7 @@ public class AiQuotaService {
     }
 
     public QuotaView getQuota(Long userId) {
-        int limit = props.getDailyQuota();
+        int limit = props.dailyQuota();
         String raw = redis.opsForValue().get(quotaKey(userId));
         int used = 0;
         if (raw != null && !raw.isBlank()) {
@@ -115,7 +115,7 @@ public class AiQuotaService {
         Long remaining = redis.execute(
                 CONSUME_QUOTA_SCRIPT,
                 List.of(quotaKey(userId)),
-                String.valueOf(props.getDailyQuota()),
+                String.valueOf(props.dailyQuota()),
                 String.valueOf(DAY_KEY_TTL.toSeconds()));
         if (remaining == null || remaining < 0) {
             throw new BizException(AiErrorCode.AI_QUOTA_EXCEEDED);
@@ -130,7 +130,7 @@ public class AiQuotaService {
         }
         try {
             long used = Long.parseLong(raw.trim());
-            if (used >= props.getDailyTokenBudget()) {
+            if (used >= props.dailyTokenBudget()) {
                 throw new BizException(AiErrorCode.AI_UNAVAILABLE, "今日全站 AI 预算已达上限，请明日再试");
             }
         } catch (NumberFormatException ignored) {
@@ -160,8 +160,8 @@ public class AiQuotaService {
                 List.of(lockKey(userId), budgetKey(), quotaKey(userId)),
                 token,
                 String.valueOf(LOCK_TTL.toSeconds()),
-                String.valueOf(props.getDailyTokenBudget()),
-                String.valueOf(props.getDailyQuota()),
+                String.valueOf(props.dailyTokenBudget()),
+                String.valueOf(props.dailyQuota()),
                 String.valueOf(DAY_KEY_TTL.toSeconds()));
         if (res == null || res == -1L) {
             throw new BizException(AiErrorCode.AI_STREAM_BUSY);
@@ -180,8 +180,8 @@ public class AiQuotaService {
         Long res = redis.execute(
                 CHECK_BUDGET_AND_CONSUME_QUOTA_SCRIPT,
                 List.of(budgetKey(), quotaKey(userId)),
-                String.valueOf(props.getDailyTokenBudget()),
-                String.valueOf(props.getDailyQuota()),
+                String.valueOf(props.dailyTokenBudget()),
+                String.valueOf(props.dailyQuota()),
                 String.valueOf(DAY_KEY_TTL.toSeconds()));
         if (res == null || res == -2L) {
             throw new BizException(AiErrorCode.AI_UNAVAILABLE, "今日全站 AI 预算已达上限，请明日再试");
@@ -205,7 +205,7 @@ public class AiQuotaService {
         redis.opsForValue().set(
                 summaryKey(postId, commentCount),
                 json,
-                Duration.ofHours(props.getSummaryCacheHours()));
+                Duration.ofHours(props.summaryCacheHours()));
     }
 
     private String today() {

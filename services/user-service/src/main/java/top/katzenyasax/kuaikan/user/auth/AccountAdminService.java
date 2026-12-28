@@ -7,7 +7,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import top.katzenyasax.kuaikan.common.mq.Topics;
 import top.katzenyasax.kuaikan.common.mq.UserBanned;
-import top.katzenyasax.kuaikan.common.outbox.OutboxEvent;
 import top.katzenyasax.kuaikan.common.outbox.OutboxMapper;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
@@ -121,17 +120,6 @@ public class AccountAdminService {
                 String.valueOf(userId),
                 reason);
 
-        OutboxEvent row = new OutboxEvent();
-        row.setEventId(event.eventId());
-        row.setTopic(Topics.USER_BANNED);
-        try {
-            row.setPayload(objectMapper.writeValueAsString(event));
-        } catch (Exception e) {
-            throw new IllegalStateException("事件序列化失败", e);
-        }
-        row.setStatus(OutboxEvent.STATUS_PENDING);
-        row.setRetryCount(0);
-        row.setNextRetryAt(java.time.LocalDateTime.now());
-        outboxMapper.insert(row);
+        outboxMapper.enqueue(Topics.USER_BANNED, event.eventId(), event, objectMapper);
     }
 }

@@ -7,6 +7,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
@@ -37,44 +38,16 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 
-/**
- * 社群治理：管理员编辑信息、转让、成员/封禁名单、封禁解封、编年史。
- *
- * 与 {@link CommunityService} 的分界不是"表"，而是**权限**：
- * 这里每个写方法的第一件事都是确认调用者是当前管理员（{@code t_community.owner_id}），
- * 而 CommunityService 的建/读/加入/退出对所有登录用户开放。
- * 把两者混在一个类里，最危险的结果是某天给一个管理端点少写了 admin 校验，
- * 而它周围全是公开方法，没人看得出来少了什么。
- *
- * 三条贯穿全类的规则：
- *
- * 1. **管理员的唯一事实来源是 {@code t_community.owner_id}**，不是成员行的 role。
- *    P7 是单管理员制（p7-community-admin.md §1.1），role 列没有写入者。
- * 2. **写成员关系的路径先锁社群行**（{@code requireAdminForUpdate}）。
- *    封禁要"移出成员 + 成员数 -1"，与加入/退出是同一类临界区，
- *    锁顺序必须与 CommunityService 一致，否则会成环死锁（见 CommunityMapper 注释）。
- * 3. **每个写操作的副作用（改表 + 写历史）在同一个本地事务里**。
- *    历史是给人看的事实，不能出现"管理员确实改了，但编年史里没有"。
- */
+/** 管理员由 owner_id 确定。修改成员关系前先锁社群行，业务变更与历史记录在同一事务提交。 */
 @Service
 public class CommunityGovernanceService {
 
     private static final Logger log = LoggerFactory.getLogger(CommunityGovernanceService.class);
 
-    /**
-     * 游标排序标记。**每个列表一个**，且必须与查询的排序列绑定：
-     * 拿成员列表的游标去查封禁名单，会被 CursorCodec 明确拒绝（40010），
-     * 而不是按错误的键跳出一段看起来正常的乱序数据。
-     */
     private static final String SORT_MEMBERS = "community-members";
     private static final String SORT_BANS = "community-bans";
 
-    /**
-     * 时间线的排序标记**按分类分开**（`community-history-all` / `-milestone` /
-     * `-moderation`）：三个分类的查询条件不同，同一个游标在跨分类复用时
-     * 必须报 40010 —— 否则「全部」里翻到第 3 页的游标被拿去查「治理记录」，
-     * 会直接跳过中间所有大事记，而结果看起来完全正常。
-     */
+    /** 社群时间线按分类区分游标。 */
     private static final String SORT_HISTORY_PREFIX = "community-history-";
 
     private static final String QUERY_CATEGORY_ALL = "all";
@@ -106,15 +79,7 @@ public class CommunityGovernanceService {
 
     // --------------------------------------------------------------- 我的状态
 
-    /**
-     * 我在这个社群里的状态。**需要登录**，不进网关白名单。
-     *
-     * 一次回答三个按钮问题（加入 / 管理 / 被封禁），前端因此不必同时拉
-     * /mine（分页，可能不含这一条）与封禁名单（管理员才有权限）。
-     *
-     * 被封禁时 {@code joined=false}：封禁已经把在社的成员行置为已退出，
-     * 即使数据里还留着 status=1 的行，也不该告诉前端"他在社"。
-     */
+    /** 被封禁时即使有成员记录也按非成员处理。 */
     public MyCommunityStatus myStatus(Long userId, String name) {
         CommunityMapper.MembershipStateRow state =
                 communityMapper.selectMembershipStateByNameKey(NameKeys.of(name), userId);
@@ -131,14 +96,7 @@ public class CommunityGovernanceService {
 
     // --------------------------------------------------------------- 编辑信息
 
-    /**
-     * 编辑简介 / 头像 / 公告。**只有实际变化才写历史**：
-     * 「保存」按两次就多两条 INFO_UPDATED，时间线会变成一堆"更新了社群"，
-     * 真正的大事反而被淹没。
-     *
-     * 加 FOR UPDATE 锁社群行：两个管理员（转让前后）同时编辑时，
-     * 历史里的"修改了哪些字段"必须对应真正落库的那一份差异。
-     */
+    /** 加锁后比较字段，只为实际变更写历史。 */
     @Transactional
     public CommunityDetail updateInfo(Long operatorId, String name, UpdateCommunityInfoRequest req) {
         Community community = requireAdminForUpdate(operatorId, name);
@@ -179,15 +137,7 @@ public class CommunityGovernanceService {
 
     // --------------------------------------------------------------- 转让
 
-    /**
-     * 转让管理员。
-     *
-     * 目标必须是**本社群在社且未被有效封禁**的成员，否则 41009——
-     * 把管理员交给一个已经退群或正在被封禁的人，等于让社群无人可管。
-     *
-     * 原管理员降为普通成员（他那行成员记录本来就在，role 也不改），
-     * 于是 P2 的 41005「创建者不能退出」自动失效——他不再是 owner。
-     */
+    /** 只允许转给在社且未被封禁的成员。原管理员保留普通成员身份。 */
     @Transactional
     public CommunityDetail transfer(Long operatorId, String name, Long targetUserId) {
         Community community = requireAdminForUpdate(operatorId, name);
@@ -213,12 +163,6 @@ public class CommunityGovernanceService {
 
     // --------------------------------------------------------------- 成员名单
 
-    /**
-     * 在社成员，按 joined_at DESC, id DESC 游标分页。
-     *
-     * 成员行与社群行都可能为空/不一致，但这里**不补 owner**：
-     * 所有者不能退出（41005），他那行一定在，补一条反而会掩盖数据问题。
-     */
     public PageResult<CommunityMemberView> members(Long operatorId, String name,
                                                    String cursor, Integer limit) {
         Community community = requireAdmin(operatorId, name);
@@ -283,15 +227,7 @@ public class CommunityGovernanceService {
 
     // --------------------------------------------------------------- 封禁 / 解封
 
-    /**
-     * 封禁用户（可永久）。允许封禁**已退群**的人：发完违规帖再退群不能成为逃避方式。
-     *
-     * 对象在社时同步移出并 member_count - 1，与「退出社群」是同一条路径
-     * （markLeft 返回 1 才扣减），因此重复封禁不会把计数扣成负数。
-     *
-     * 封禁自己 → 41008（业务规则，HTTP 200）。管理员是唯一能把社群救回来的人，
-     * 把自己封掉等于让社群失去治理能力，且没有任何自助解封入口。
-     */
+    /** 可封禁已退群用户。只有实际移出成员才扣减计数。 */
     @Transactional
     public CommunityBanView ban(Long operatorId, String name, BanCommunityMemberRequest req) {
         Community community = requireAdminForUpdate(operatorId, name);
@@ -341,12 +277,7 @@ public class CommunityGovernanceService {
         return new CommunityBanView(targetUserId, operatorId, reason, now, expiresAt);
     }
 
-    /**
-     * 解封。**幂等**：没被封、或封禁已自然过期，都直接成功返回。
-     *
-     * 只有真的把一条生效中的封禁置为已解封时才写 MEMBER_UNBANNED ——
-     * 否则时间线里会出现"解除了一个本来就没封的人"这种没人能解释的记录。
-     */
+    /** 自然过期和已解封都无需改动。 */
     @Transactional
     public void unban(Long operatorId, String name, Long targetUserId) {
         Community community = requireAdminForUpdate(operatorId, name);
@@ -364,15 +295,7 @@ public class CommunityGovernanceService {
 
     // --------------------------------------------------------------- 编年史
 
-    /**
-     * 社群时间线（游客可读）。
-     *
-     * {@code category} 接受 all / milestone / moderation；未知值 → 40010，
-     * 而不是静默当成 all —— 前端拼错枚举时，静默降级会让"治理记录"页显示
-     * 全部事件，而看不出来筛选没生效。
-     *
-     * 游标绑定分类（见 SORT_HISTORY_PREFIX）：跨分类复用返回 40010。
-     */
+    /** 筛选分类与游标标记必须匹配。 */
     public PageResult<CommunityHistoryView> history(String name, String category,
                                                     String cursor, Integer limit) {
         Community community = communityService.requireByName(name);
@@ -401,16 +324,7 @@ public class CommunityGovernanceService {
         return PageResult.of(items, next);
     }
 
-    /**
-     * 历代管理员（游客可读）。
-     *
-     * **不存任期表**，从事件流推：COMMUNITY_CREATED 是首任，每条
-     * ADMIN_TRANSFERRED 开启下一任，下一任的开始时间就是上一任的结束时间。
-     * 存一张任期表意味着两处状态永远可能对不上，而事件流才是事实来源。
-     *
-     * 正序（created_at ASC, id ASC）：同毫秒内的两次事件靠雪花 id 打破平局，
-     * 与 idx_community_event_created 的排序一致。
-     */
+    /** 从创建和转让事件推算任期，下一任的开始时间就是上一任的结束时间。 */
     public AdminHistoryView adminHistory(String name) {
         Community community = communityService.requireByName(name);
         List<CommunityHistory> events = historyMapper.selectList(
@@ -455,13 +369,7 @@ public class CommunityGovernanceService {
         return community;
     }
 
-    /**
-     * 写场景的管理员校验：先按名取社群并**加行锁**，再校验身份。
-     *
-     * 顺序不能反：先校验身份就必须先读一次社群（无锁），再为了加锁读第二次，
-     * 两次之间 owner 可能已经转让给别人 —— 那时被锁住的是"已经不当管理员的人"。
-     * 一次带锁的读同时解决"取社群"和"谁是管理员"。
-     */
+    /** 先锁社群行再核实管理员，防止校验期间所有权转移。 */
     private Community requireAdminForUpdate(Long operatorId, String name) {
         Community community = communityService.requireByNameForUpdate(name);
         if (!community.getOwnerId().equals(operatorId)) {
@@ -478,11 +386,7 @@ public class CommunityGovernanceService {
         return count != null && count > 0;
     }
 
-    /**
-     * null 保持原值，空串清空，其余 trim。
-     *
-     * 只传了公告的一次保存，不能顺手把头像抹掉 —— 见 UpdateCommunityInfoRequest。
-     */
+    /** null 保持原值，空字符串清空。 */
     private static String normalizeText(String raw, String current) {
         if (raw == null) {
             return current;
@@ -491,13 +395,7 @@ public class CommunityGovernanceService {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    /**
-     * 头像只收 http/https 外链。
-     *
-     * 白名单而不是黑名单：前端会把它塞进 {@code <img src>}，任何
-     * {@code javascript:} / {@code data:} 变体都不该有机会到浏览器。
-     * 服务端不下载、不校验可达性 —— 头像挂了是展示问题，不是数据问题。
-     */
+    /** 只允许 HTTP 和 HTTPS 头像地址。 */
     private static void requireSafeAvatarUrl(String avatarUrl) {
         if (avatarUrl == null) {
             return;

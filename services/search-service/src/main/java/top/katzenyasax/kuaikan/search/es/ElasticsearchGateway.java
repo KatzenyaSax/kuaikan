@@ -29,53 +29,13 @@ import java.util.concurrent.Executors;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/**
- * 对 ES REST API 的最小封装。
- *
- * <h2>为什么不引官方客户端</h2>
- *
- * 这里用到的端点只有 {@code PUT /{index}}、{@code POST /_aliases}、
- * {@code PUT /{alias}/_doc/{id}}、{@code POST /_bulk}、{@code POST /_update_by_query}、
- * {@code POST /{alias}/_search}、{@code POST /{index}/_refresh}、{@code DELETE /{index}}。
- * 全部是"发一段 JSON、读一段 JSON"，官方客户端的对象模型在这里只增加依赖与版本风险。
- *
- * <h2>失败怎么处理</h2>
- *
- * <b>不吞异常</b>：ES 不可用要能传到 MQ 消费端，让它重投；重建失败要能让调用方看到。
- * 唯一被容忍的是幂等语义上的 404：删一个已经不在的文档、删一个已经不在的索引。
- *
- * <h2>刷新策略</h2>
- *
- * 单文档写入<b>不</b>带 {@code refresh}：默认 1s 的 refresh_interval 已经满足
- * "发帖几秒内能搜到"，而 {@code refresh=wait_for} 会把 ES 的整段 refresh 周期
- * 压到消费线程上，写入越频繁越慢。重建则显式 {@code _refresh}，
- * 因为切别名之前必须让新索引可被搜索。
- *
- * <h2>编码：请求体一律传 byte[]，不传 String</h2>
- *
- * Spring 的 {@code StringHttpMessageConverter} 在请求头没声明 charset 时按
- * <b>ISO-8859-1</b> 编码，中文会变成一串 {@code ?} —— 而且不报错，
- * ES 里存的、搜出来的就是问号（P6.2 实测踩过：社群名 {@code Katzenyasax的小家}
- * 落库成 {@code Katzenyasax???}）。传 {@code byte[]} 由本类自己用 UTF-8 编码，
- * 绕开默认字符集。读响应同理：ES 的 Content-Type 不带 charset，
- * 所以也用 byte[] 自己解 UTF-8。
- */
+/** ES 请求和响应按 UTF-8 字节处理。日常写入依赖定时刷新，重建索引在切换别名前主动刷新。 */
 @Component
 public class ElasticsearchGateway {
 
     private static final Logger log = LoggerFactory.getLogger(ElasticsearchGateway.class);
 
-    /**
-     * 索引设置与 mapping（p6-search.md §4.2）。
-     *
-     * <b>单分片、零副本</b>：单节点集群，副本永远无法分配，只会让 health 卡在 yellow。
-     *
-     * <b>IK 分词</b>：中文按 ik_max_word 建索引、ik_smart 检索 ——
-     * 建索引时尽量多切（召回优先），检索时粗粒度切（精确优先）。
-     *
-     * <b>nickname / communityName 带 .keyword 子字段</b>：前者要支持按作者名精确过滤，
-     * 后者要支持社群筛选；text 字段不能直接做 term 聚合/精确匹配。
-     */
+    /** 单节点索引不设副本。中文建索引细分、检索粗分，昵称和社群名保留精确匹配字段。 */
     private static final String INDEX_BODY = """
             {
               "settings": {
@@ -201,13 +161,7 @@ public class ElasticsearchGateway {
 
     private static final ExecutorService VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
-    /**
-     * 高亮占位符：U+E000 / U+E001（Unicode 私有使用区）。
-     *
-     * <b>绝不用 {@code <mark>}</b>：ES 高亮会把索引里的原文原样带出来，
-     * 一旦后端输出 HTML 标签，帖子里写的 {@code <img onerror=...>} 就会跟着进浏览器。
-     * 用私有区字符，前端按它切分文本节点与 {@code <mark>} 元素，XSS 面彻底消失。
-     */
+    /** 高亮用私有区字符分隔。前端按纯文本渲染，避免将原文当作 HTML 执行。 */
     public static final String HIGHLIGHT_PRE_TAG = "\uE000";
 
     public static final String HIGHLIGHT_POST_TAG = "\uE001";
@@ -279,16 +233,7 @@ public class ElasticsearchGateway {
         postJson("/_aliases", Map.of("actions", actions), "绑定别名 " + index);
     }
 
-    public void switchAliases(String newIndex, Collection<String> oldIndices) {
-        switchAliases(newIndex, oldIndices, IndexNames.READ_ALIAS, IndexNames.WRITE_ALIAS);
-    }
-
-    /**
-     * 原子切换：一次 {@code POST /_aliases} 里移除旧索引的两个别名、挂到新索引。
-     *
-     * ES 把一次 _aliases 请求当作一个集群状态变更，所以读请求要么全看到旧索引、
-     * 要么全看到新索引，不存在"读别名已切、写别名没切"的窗口。
-     */
+    /** 一次请求原子地切换别名。 */
     public void switchAliases(String newIndex, Collection<String> oldIndices,
                               String readAlias, String writeAlias) {
         List<Map<String, Object>> actions = new ArrayList<>();
@@ -382,35 +327,39 @@ public class ElasticsearchGateway {
         return updated == null ? 0 : updated.asLong();
     }
 
-    /**
-     * 批量写入（{@code _bulk}）。文档里的 {@code _id} 是 postId，所以重跑重建
-     * 或重投事件都不会产生重复文档。
-     *
-     * ES 的 _bulk 即使部分失败也返回 200，所以必须看响应里的 {@code errors}
-     * 和每条 item 的 status —— 只看 HTTP 状态码会把"一条都没写进去"当成功。
-     */
     public int bulkIndex(String index, List<PostDocument> docs) {
-        if (docs.isEmpty()) {
-            return 0;
-        }
-        int written = 0;
-        int chunk = Math.max(1, props.getBulkSize());
-        for (int from = 0; from < docs.size(); from += chunk) {
-            List<PostDocument> slice = docs.subList(from, Math.min(from + chunk, docs.size()));
-            written += bulkChunk(index, slice);
-        }
-        return written;
+        return bulkWrite(index, docs, PostDocument::postId);
     }
 
-    private int bulkChunk(String index, List<PostDocument> docs) {
+    public int bulkIndexPostChunks(String index, List<PostChunkDocument> docs) {
+        return bulkWrite(index, docs, PostChunkDocument::chunkId);
+    }
+
+    public int bulkIndexNoteChunks(String index, List<NoteChunkDocument> docs) {
+        return bulkWrite(index, docs, NoteChunkDocument::chunkId);
+    }
+
+    /** 文档 ID 必须稳定，重复索引相同帖子或切片时才能覆盖旧值。 */
+    private <T> int bulkWrite(String index, List<T> docs, Function<T, String> documentId) {
+        if (docs == null || docs.isEmpty()) return 0;
+        int batchSize = Math.max(1, props.bulkSize());
+        for (int from = 0; from < docs.size(); from += batchSize) {
+            List<T> batch = docs.subList(from, Math.min(from + batchSize, docs.size()));
+            writeBatch(index, batch, documentId);
+        }
+        return docs.size();
+    }
+
+    private <T> void writeBatch(String index, List<T> docs, Function<T, String> documentId) {
         StringBuilder ndjson = new StringBuilder(docs.size() * 512);
-        for (PostDocument doc : docs) {
+        for (T doc : docs) {
+            String id = documentId.apply(doc);
             ndjson.append("{\"index\":{\"_index\":")
                     .append(quote(index))
                     .append(",\"_id\":")
-                    .append(quote(doc.postId()))
+                    .append(quote(id))
                     .append("}}\n")
-                    .append(write(doc, "序列化 bulk 文档 postId=" + doc.postId()))
+                    .append(write(doc, "序列化 bulk 文档 id=" + id))
                     .append('\n');
         }
 
@@ -424,13 +373,13 @@ public class ElasticsearchGateway {
             throw wrapped("bulk 写入 index=" + index, e);
         }
 
+        // ES 部分失败时也会返回 HTTP 200。
         JsonNode root = readTree(response, "bulk 响应 index=" + index);
         if (root.path("errors").asBoolean(false)) {
             String reason = firstBulkError(root);
             throw new IllegalStateException("bulk 部分失败 index=" + index
                     + " 写入 " + docs.size() + " 条：" + reason);
         }
-        return docs.size();
     }
 
     private static String firstBulkError(JsonNode root) {
@@ -447,16 +396,7 @@ public class ElasticsearchGateway {
 
     // ------------------------------------------------------------------ 检索
 
-    /**
-     * 检索帖子（读 {@code post_read} 别名）。
-     *
-     * 请求体走 {@link #write} + {@link #utf8}、响应走 {@link #decode}，
-     * 与写入路径同一条 UTF-8 通道 —— P6.2 踩过 ISO-8859-1 把中文变成 {@code ?} 的坑，
-     * 检索侧同样必须自己管编码。
-     *
-     * 异常<b>不吞</b>：ES 不可达 / 超时 / 5xx 都以运行时异常冒到 service 层，
-     * 由它翻译成受控 50300（不把 {@code connection refused} 之类的裸异常泄露给前端）。
-     */
+    /** 通过别名检索，多取一条判断是否还有下一页。 */
     public PostSearchPage searchPosts(PostSearchQuery query) {
         String payload = write(searchBody(query), "序列化检索请求 sort=" + query.sort().wireName());
         String response = postForBody(
@@ -543,47 +483,6 @@ public class ElasticsearchGateway {
     }
 
     // ------------------------------------------------------------------ P9.0 切片索引写入与混合检索
-
-    /** 批量写入帖子切片（{@code _id = chunkId}） */
-    public int bulkIndexPostChunks(String index, List<PostChunkDocument> docs) {
-        if (docs == null || docs.isEmpty()) {
-            return 0;
-        }
-        int written = 0;
-        int chunk = Math.max(1, props.getBulkSize());
-        for (int from = 0; from < docs.size(); from += chunk) {
-            List<PostChunkDocument> slice = docs.subList(from, Math.min(from + chunk, docs.size()));
-            written += bulkPostChunkSlice(index, slice);
-        }
-        return written;
-    }
-
-    private int bulkPostChunkSlice(String index, List<PostChunkDocument> docs) {
-        StringBuilder ndjson = new StringBuilder(docs.size() * 8192);
-        for (PostChunkDocument doc : docs) {
-            ndjson.append("{\"index\":{\"_index\":")
-                    .append(quote(index))
-                    .append(",\"_id\":")
-                    .append(quote(doc.chunkId()))
-                    .append("}}\n")
-                    .append(write(doc, "序列化切片文档 chunkId=" + doc.chunkId()))
-                    .append('\n');
-        }
-        String response;
-        try {
-            response = decode(rest.post().uri("/_bulk")
-                    .contentType(MediaType.APPLICATION_NDJSON)
-                    .body(utf8(ndjson.toString()))
-                    .retrieve().body(byte[].class));
-        } catch (RestClientResponseException e) {
-            throw wrapped("bulk 写入切片 index=" + index, e);
-        }
-        JsonNode root = readTree(response, "bulk 切片响应 index=" + index);
-        if (root.path("errors").asBoolean(false)) {
-            throw new IllegalStateException("bulk 切片部分失败 index=" + index + "：" + firstBulkError(root));
-        }
-        return docs.size();
-    }
 
     /** 切片索引纯 BM25 检索，按 postId 归并保留最高分片段 */
     public List<ChunkSearchHit> searchPostChunksBm25(String query, List<Map<String, Object>> filters,
@@ -818,47 +717,6 @@ public class ElasticsearchGateway {
             }
             throw e;
         }
-    }
-
-    /** 批量写入私密笔记切片（{@code _id = chunkId}） */
-    public int bulkIndexNoteChunks(String index, List<NoteChunkDocument> docs) {
-        if (docs == null || docs.isEmpty()) {
-            return 0;
-        }
-        int written = 0;
-        int chunk = Math.max(1, props.getBulkSize());
-        for (int from = 0; from < docs.size(); from += chunk) {
-            List<NoteChunkDocument> slice = docs.subList(from, Math.min(from + chunk, docs.size()));
-            written += bulkNoteChunkSlice(index, slice);
-        }
-        return written;
-    }
-
-    private int bulkNoteChunkSlice(String index, List<NoteChunkDocument> docs) {
-        StringBuilder ndjson = new StringBuilder(docs.size() * 8192);
-        for (NoteChunkDocument doc : docs) {
-            ndjson.append("{\"index\":{\"_index\":")
-                    .append(quote(index))
-                    .append(",\"_id\":")
-                    .append(quote(doc.chunkId()))
-                    .append("}}\n")
-                    .append(write(doc, "序列化笔记切片 chunkId=" + doc.chunkId()))
-                    .append('\n');
-        }
-        String response;
-        try {
-            response = decode(rest.post().uri("/_bulk")
-                    .contentType(MediaType.APPLICATION_NDJSON)
-                    .body(utf8(ndjson.toString()))
-                    .retrieve().body(byte[].class));
-        } catch (RestClientResponseException e) {
-            throw wrapped("bulk 写入笔记切片 index=" + index, e);
-        }
-        JsonNode root = readTree(response, "bulk 笔记切片响应 index=" + index);
-        if (root.path("errors").asBoolean(false)) {
-            throw new IllegalStateException("bulk 笔记切片部分失败 index=" + index + "：" + firstBulkError(root));
-        }
-        return docs.size();
     }
 
     /** 个人私密笔记应用层 RRF 混合检索（双路强制 term(ownerId) 硬隔离，按 noteId 归并） */

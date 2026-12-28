@@ -40,31 +40,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
-/**
- * 双面检索（p6-search.md §5）：对外面向用户，对内面向系统 / 未来 AI 助手。
- *
- * <h2>为什么两条接口放在一个 service 而不是两个</h2>
- *
- * 它们共用同一套东西：参数归一化（排序、limit、游标）、ES 查询构造、
- * hasMore / nextCursor 的收尾、以及**同一份降级语义**。真正不同的只有两处：
- * 多了哪些过滤条件，以及结果里给不给全文。拆成两个类会让这些共用部分
- * 各抄一遍，然后在下一次改游标格式时只改到一半。
- *
- * <h2>降级：ES 挂了就是这个接口挂了</h2>
- *
- * search-service 没有数据库、没有第二存储，ES 不可达时**没有**"退化为 SQL 查询"
- * 这条路径。所以这里的策略是明确的受控失败：
- * {@code 50300 / UPSTREAM_UNAVAILABLE} → HTTP 503，文案是给人看的，
- * 不把 {@code Connection refused} 之类的裸异常抛给前端（那既无用又是信息泄露）。
- * 唯一被放行的是本层自己抛的 {@link BizException}（40010 参数错误），
- * 它不是 ES 的问题，不能被翻译成 503。
- *
- * <h2>高亮的回落是产品决策，放在这一层</h2>
- *
- * 网关只如实上报"有没有高亮片段"。这里才决定：标题没命中高亮就用原标题，
- * 正文没命中高亮就用正文摘要 —— 前端拿到的两个字段**永远可渲染**，
- * 不需要为"搜索页的某一条恰好没高亮"写分支。
- */
+/** 公开搜索返回高亮或摘要，内部搜索支持更多过滤条件。ES 不可用时返回 503。 */
 @Service
 public class SearchService {
 
@@ -113,15 +89,7 @@ public class SearchService {
 
     // ------------------------------------------------------------------ 对外
 
-    /**
-     * 对外检索。游客可读。
-     *
-     * @param q           关键词，必填（trim 后 1~100 字）
-     * @param communityId 可选，社群过滤
-     * @param sort        {@code relevance}（默认）| {@code latest}
-     * @param cursor      上一页的 {@code nextCursor}
-     * @param limit       默认 20，上限 50
-     */
+    /** 公开搜索要求非空关键词，默认按相关度排序。 */
     public PageResult<SearchPostItem> searchPosts(String q, String communityId, String sort,
                                                   String cursor, Integer limit) {
         String keyword = requireKeyword(q);
@@ -173,7 +141,7 @@ public class SearchService {
         }
         try {
             List<ChunkSearchHit> hits = es.findRelatedPostsByVector(
-                    safePostId, size, props.getEmbedding().getRelatedMinScore());
+                    safePostId, size, props.embedding().relatedMinScore());
             List<RelatedPostItem> result = hits.stream()
                     .map(h -> new RelatedPostItem(
                             h.postId(),
@@ -269,11 +237,11 @@ public class SearchService {
                 boolean useRerank = rerankClient.isEnabled()
                         && !"HYBRID_NO_RERANK".equalsIgnoreCase(request.mode());
                 int rrfDepth = useRerank
-                        ? Math.max(size, props.getRerank().getCandidateLimit())
+                        ? Math.max(size, props.rerank().candidateLimit())
                         : size;
                 List<ChunkSearchHit> hybridHits = es.searchPostChunksHybridRrf(
                         keyword, () -> embeddingClient.embedOne(keyword),
-                        filters, props.getEmbedding().getRrfK(), rrfDepth);
+                        filters, props.embedding().rrfK(), rrfDepth);
                 if (useRerank) {
                     hybridHits = rerankPostHits(keyword, hybridHits, size);
                 }
@@ -326,11 +294,11 @@ public class SearchService {
         int size = clampLimit(request.limit(), 5, 8);
         try {
             int rrfDepth = rerankClient.isEnabled()
-                    ? Math.max(size, props.getRerank().getCandidateLimit())
+                    ? Math.max(size, props.rerank().candidateLimit())
                     : size;
             List<NoteChunkSearchHit> hits = es.searchNoteChunksHybridRrf(
                     ownerId, query, () -> embeddingClient.embedOne(query),
-                    props.getEmbedding().getRrfK(), rrfDepth);
+                    props.embedding().rrfK(), rrfDepth);
             if (rerankClient.isEnabled()) {
                 hits = rerankNoteHits(query, hits, size);
             }
@@ -384,7 +352,7 @@ public class SearchService {
             return List.of();
         }
         int cap = Math.min(limit, candidates.size());
-        double minScore = props.getRerank().getMinScore();
+        double minScore = props.rerank().minScore();
         if (!rerankClient.isEnabled() || (candidates.size() <= 1 && minScore <= 0.0)) {
             return candidates.subList(0, cap);
         }
@@ -510,13 +478,6 @@ public class SearchService {
         }
     }
 
-    /**
-     * limit 归一化：越界**收敛**而不是报错。
-     *
-     * 与 content-service 的 {@code normalizeLimit} 一致：limit 是"工具性参数"，
-     * 前端把 20 传成 200 时返回 50 条比返回 40010 更有用，
-     * 而分页正确性由游标保证，不受它影响。
-     */
     private static int clampLimit(Integer limit, int fallback, int max) {
         if (limit == null || limit <= 0) {
             return fallback;
@@ -524,13 +485,7 @@ public class SearchService {
         return Math.min(limit, max);
     }
 
-    /**
-     * epoch 毫秒或 ISO-8601（{@code 2026-01-01T00:00:00Z} / 带偏移的 {@code +08:00}）。
-     *
-     * 纯数字必须先试 → 时间戳里不会再出现冒号，不会和 ISO 混淆。
-     * 不带时区的 {@code 2026-01-01T00:00:00} 也接受（按本服务时区，容器里是 Asia/Shanghai）：
-     * 人写这种格式时想的就是"本地时间"，硬要求写 Z 只会让 curl 试错。
-     */
+    /** 支持毫秒时间戳和 ISO-8601。未指定时区时按服务本地时间解释。 */
     private static Long parseTimestamp(String raw, String field) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -556,13 +511,7 @@ public class SearchService {
 
     // ------------------------------------------------------------------ 过滤子句构造
 
-    /**
-     * 昵称 / 社群名：先按 {@code .keyword} 精确，再按分词字段模糊。
-     *
-     * 用户的直觉是"我输入的就是那个名字"，所以精确命中必须排在最前（should 里
-     * 前一条的权重更高，用 boost 表达）；同时允许"输入名字的一部分"也能查到。
-     * 两条都不中才算不匹配（{@code minimum_should_match=1}）。
-     */
+    /** 昵称和社群名同时支持精确与分词匹配，精确匹配权重更高。 */
     private static Map<String, Object> textOrKeyword(String field, String value) {
         return Map.of("bool", Map.of(
                 "should", List.of(
@@ -584,13 +533,7 @@ public class SearchService {
 
     // ------------------------------------------------------------------ 展示层小工具
 
-    /**
-     * 正文摘要：折叠空白后按<b>码点</b>截 160 字。
-     *
-     * 用码点而不是 {@code char}：emoji / 生僻字是代理对，按 char 截断
-     * 会切出半个字符（前端显示成 {@code ?}）。列表页的文本看着像乱码，
-     * 排查时又几乎不可能想到是分页裁剪的问题。
-     */
+    /** 先折叠空白，再按 Unicode 码点截断，避免切断代理对。 */
     private static String excerpt(String body) {
         if (body == null || body.isBlank()) {
             return "";

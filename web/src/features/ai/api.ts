@@ -1,3 +1,4 @@
+import { readAiEvents } from './sse'
 import { api } from '@/shared/api/client'
 import { ApiError } from '@/shared/api/api-error'
 import { resolveErrorMessage } from '@/shared/api/error-codes.gen'
@@ -164,63 +165,43 @@ export async function readSsePost(
     return
   }
 
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buf = ''
+  for await (const { name, rawData } of readAiEvents(res.body)) {
+    if (!rawData) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(rawData)
+    } catch {
+      continue
+    }
 
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
-    const frames = buf.split('\n\n')
-    buf = frames.pop() ?? ''
-
-    for (const frame of frames) {
-      if (!frame.trim() || frame.trim().startsWith(':')) continue
-      const name = /^event:\s*(.+)$/m.exec(frame)?.[1]?.trim() ?? 'message'
-      const rawData = frame
-        .split('\n')
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trimStart())
-        .join('\n')
-
-      if (!rawData) continue
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(rawData)
-      } catch {
-        continue
+    switch (name) {
+      case 'meta':
+        callbacks.onMeta?.(parsed as { conversationId?: string; messageId?: string; quotaRemaining?: number })
+        break
+      case 'tool_status':
+        callbacks.onToolStatus?.(parsed as { tool?: string; phase?: string; label?: string })
+        break
+      case 'delta': {
+        const text = (parsed as { text?: string }).text
+        if (typeof text === 'string' && text.length > 0) {
+          callbacks.onDelta?.(text)
+        }
+        break
       }
-
-      switch (name) {
-        case 'meta':
-          callbacks.onMeta?.(parsed as { conversationId?: string; messageId?: string; quotaRemaining?: number })
-          break
-        case 'tool_status':
-          callbacks.onToolStatus?.(parsed as { tool?: string; phase?: string; label?: string })
-          break
-        case 'delta': {
-          const text = (parsed as { text?: string }).text
-          if (typeof text === 'string' && text.length > 0) {
-            callbacks.onDelta?.(text)
-          }
-          break
-        }
-        case 'citations':
-          callbacks.onCitations?.(Array.isArray(parsed) ? (parsed as CitationItem[]) : [])
-          break
-        case 'action':
-          callbacks.onAction?.(parsed as ActionProposalView)
-          break
-        case 'done':
-          callbacks.onDone?.((parsed as { usage?: { promptTokens?: number; completionTokens?: number } }).usage)
-          break
-        case 'error': {
-          const errObj = parsed as { code?: number; message?: string }
-          const code = typeof errObj.code === 'number' ? errObj.code : 44003
-          callbacks.onError?.(code, resolveErrorMessage(code, errObj.message ?? 'AI 服务暂时不可用'))
-          break
-        }
+      case 'citations':
+        callbacks.onCitations?.(Array.isArray(parsed) ? (parsed as CitationItem[]) : [])
+        break
+      case 'action':
+        callbacks.onAction?.(parsed as ActionProposalView)
+        break
+      case 'done':
+        callbacks.onDone?.((parsed as { usage?: { promptTokens?: number; completionTokens?: number } }).usage)
+        break
+      case 'error': {
+        const errObj = parsed as { code?: number; message?: string }
+        const code = typeof errObj.code === 'number' ? errObj.code : 44003
+        callbacks.onError?.(code, resolveErrorMessage(code, errObj.message ?? 'AI 服务暂时不可用'))
+        break
       }
     }
   }

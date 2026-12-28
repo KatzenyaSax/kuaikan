@@ -407,35 +407,20 @@ public class AiToolExecutor {
     }
 
     private String execListMyCommunities(AiToolContext ctx) {
-        Result<CommunityClient.CommunityPageRow> res = communityClient.userCommunities(ctx.userId(), 30);
-        List<CommunityClient.CommunitySummaryRow> items =
-                (res != null && res.data() != null && res.data().items() != null)
-                        ? res.data().items() : List.of();
-        if (items.isEmpty()) {
-            return "你尚未加入任何社群。";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (CommunityClient.CommunitySummaryRow c : items) {
-            sb.append("- ").append(c.name()).append(" (communityId=").append(c.id())
-                    .append(", 成员数=").append(c.memberCount()).append(")");
-            if (c.description() != null && !c.description().isBlank()) {
-                sb.append(": ").append(truncate(c.description(), 80));
-            }
-            sb.append("\n");
-        }
-        return sb.toString().trim();
+        return formatCommunities(communityClient.userCommunities(ctx.userId(), 30), "你尚未加入任何社群。");
     }
 
     private String execListCommunities() {
-        Result<CommunityClient.CommunityPageRow> res = communityClient.listCommunities(30);
-        List<CommunityClient.CommunitySummaryRow> items =
-                (res != null && res.data() != null && res.data().items() != null)
-                        ? res.data().items() : List.of();
-        if (items.isEmpty()) {
-            return "全站暂无社群。";
+        return formatCommunities(communityClient.listCommunities(30), "全站暂无社群。");
+    }
+
+    private String formatCommunities(Result<CommunityClient.CommunityPageRow> result, String emptyText) {
+        CommunityClient.CommunityPageRow page = result == null ? null : result.data();
+        if (page == null || page.items() == null || page.items().isEmpty()) {
+            return emptyText;
         }
         StringBuilder sb = new StringBuilder();
-        for (CommunityClient.CommunitySummaryRow c : items) {
+        for (CommunityClient.CommunitySummaryRow c : page.items()) {
             sb.append("- ").append(c.name()).append(" (communityId=").append(c.id())
                     .append(", 成员数=").append(c.memberCount()).append(")");
             if (c.description() != null && !c.description().isBlank()) {
@@ -611,7 +596,7 @@ public class AiToolExecutor {
                                                  AiToolContext ctx,
                                                  Consumer<ActionProposalView> onAction) throws Exception {
         LocalDateTime expiresAt = LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS)
-                .plusMinutes(props.getActionTtlMinutes());
+                .plusMinutes(props.actionTtlMinutes());
         AiAction action = new AiAction();
         action.setConversationId(ctx.conversationId());
         action.setMessageId(ctx.messageId());
@@ -629,7 +614,6 @@ public class AiToolExecutor {
                 AiAction.STATUS_PROPOSED,
                 null,
                 expiresAt);
-        ctx.addAction(view);
         if (onAction != null) {
             onAction.accept(view);
         }

@@ -3,7 +3,6 @@ import { api } from '@/shared/api/client'
 import type { OkData } from '@/shared/api/typed'
 
 export type SearchPageResult = OkData<'searchPosts'>
-export type SearchItem = NonNullable<SearchPageResult['items']>[number]
 export type RelatedPostItem = OkData<'relatedPosts'>[number]
 
 /** 排序：相关性（默认）/ 最新。未知值会被后端判 40010 */

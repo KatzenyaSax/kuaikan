@@ -79,8 +79,7 @@ kuaikan:
     # 重建时每页拉 200（content 侧上限 500，默认也是 200）
     rebuild-page-size: 200
     bulk-size: 500
-    # 三个消费组**必须互不相同**：RocketMQ 里 group 才代表“我是谁”，
-    # 同一个 group 订阅同一个 topic 是负载均衡（各拿一半），不是广播。
+    # 每个订阅使用独立消费组，同组实例会分摊消息。
     post-created-consumer-group: kuaikan-search-post-created-consumer
     post-deleted-consumer-group: kuaikan-search-post-deleted-consumer
     user-updated-consumer-group: kuaikan-search-user-updated-consumer

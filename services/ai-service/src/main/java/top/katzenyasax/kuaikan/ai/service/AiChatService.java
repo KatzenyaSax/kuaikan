@@ -9,7 +9,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
 import top.katzenyasax.kuaikan.ai.config.AiProperties;
 import top.katzenyasax.kuaikan.ai.domain.AiAction;
 import top.katzenyasax.kuaikan.ai.domain.AiConversation;
@@ -35,15 +34,14 @@ import top.katzenyasax.kuaikan.ai.web.dto.MessageView;
 import top.katzenyasax.kuaikan.ai.web.dto.PageContextDto;
 import top.katzenyasax.kuaikan.ai.web.dto.SendMessageRequest;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.api.Result;
 import top.katzenyasax.kuaikan.common.error.AiErrorCode;
 import top.katzenyasax.kuaikan.common.error.BizException;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,11 +54,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Matcher;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -73,7 +69,6 @@ public class AiChatService {
     private static final String DEFAULT_TITLE = "新对话";
     private static final String SORT_CONV = "ai_conv";
     private static final String SORT_MSG = "ai_msg";
-    private static final long HEARTBEAT_SECONDS = 15L;
     private static final Pattern CITATION_REF = Pattern.compile("\\[\\^(\\d+)\\]");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
     private static final TypeReference<List<CitationItem>> CITATIONS_TYPE = new TypeReference<>() {};
@@ -143,8 +138,7 @@ public class AiChatService {
                 .eq(AiConversation::getUserId, userId)
                 .eq(AiConversation::getStatus, AiConversation.STATUS_ACTIVE);
         if (c != null) {
-            LocalDateTime ts = LocalDateTime.ofInstant(
-                    Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
+            LocalDateTime ts = Paging.fromMillis(c.timestampMillis());
             q.and(w -> w.lt(AiConversation::getUpdatedAt, ts)
                     .or(o -> o.eq(AiConversation::getUpdatedAt, ts).lt(AiConversation::getId, c.id())));
         }
@@ -161,7 +155,7 @@ public class AiChatService {
         String next = null;
         if (hasMore && !items.isEmpty()) {
             AiConversation last = rows.get(size - 1);
-            long millis = last.getUpdatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            long millis = Paging.toMillis(last.getUpdatedAt());
             next = CursorCodec.encode(SORT_CONV, millis, last.getId());
         }
         return PageResult.of(items, next);
@@ -230,7 +224,7 @@ public class AiChatService {
             summaryTarget = resolveSummaryTarget(req, stubScenario);
             if (summaryTarget != null && summaryTarget.cachedJson() != null) {
                 try {
-                    CachedSummary cached = objectMapper.readValue(summaryTarget.cachedJson(), CachedSummary.class);
+                    Summary cached = objectMapper.readValue(summaryTarget.cachedJson(), Summary.class);
                     int remaining = quotaService.getQuota(userId).remaining();
                     return deliverCachedSummary(userId, conv, req, cached, remaining, lockToken);
                 } catch (Exception e) {
@@ -256,54 +250,14 @@ public class AiChatService {
         // 3. 在启动虚拟线程之前加载近期历史并落库本轮 user 消息
         List<LlmMessage> history = loadRecentHistory(conversationId, userId);
 
-        AiMessage userMsg = new AiMessage();
-        userMsg.setConversationId(conversationId);
-        userMsg.setUserId(userId);
-        userMsg.setRole(AiMessage.ROLE_USER);
-        userMsg.setContent(req.content().trim());
-        userMsg.setPageContext(serializeQuietly(req.pageContext()));
-        userMsg.setPromptTokens(0);
-        userMsg.setCompletionTokens(0);
-        messageMapper.insert(userMsg);
-
-        if (DEFAULT_TITLE.equals(conv.getTitle())) {
-            conv.setTitle(deriveTitle(req.content()));
-            conversationMapper.updateById(conv);
-        }
+        persistUserMessage(conv, req);
 
         Long assistantMsgId = IdWorker.getId();
-        SseEmitter emitter = new SseEmitter(props.getTurnTimeoutMs() + 10_000L);
-        AtomicBoolean closed = new AtomicBoolean(false);
-        ReentrantLock sendLock = new ReentrantLock();
-        AtomicReference<Disposable> activeStepRef = new AtomicReference<>();
-        AtomicReference<Disposable> hbSubRef = new AtomicReference<>();
+        AiStream stream = new AiStream(props.turnTimeoutMs() + 10_000L,
+                () -> quotaService.releaseStreamLock(userId, lockToken));
+        stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
 
-        Runnable cleanup = () -> {
-            if (closed.compareAndSet(false, true)) {
-                Disposable hb = hbSubRef.getAndSet(null);
-                if (hb != null) hb.dispose();
-                Disposable sub = activeStepRef.getAndSet(null);
-                if (sub != null) sub.dispose();
-                quotaService.releaseStreamLock(userId, lockToken);
-            }
-        };
-
-        emitter.onCompletion(cleanup);
-        emitter.onTimeout(() -> {
-            cleanup.run();
-            safeComplete(emitter);
-        });
-        emitter.onError(e -> cleanup.run());
-
-        sendEvent(emitter, sendLock, closed, cleanup, "meta", Map.of(
-                "conversationId", String.valueOf(conversationId),
-                "messageId", String.valueOf(assistantMsgId),
-                "quotaRemaining", quotaRemaining
-        ));
-
-        Disposable hb = Flux.interval(Duration.ofSeconds(HEARTBEAT_SECONDS))
-                .subscribe(tick -> sendComment(emitter, sendLock, closed, cleanup, "ping"));
-        hbSubRef.set(hb);
+        stream.heartbeat();
 
         List<LlmMessage> llmMessages = buildInitialPrompt(userId, history, req);
         AiToolContext toolCtx = new AiToolContext(
@@ -312,13 +266,13 @@ public class AiChatService {
         Thread.startVirtualThread(() -> {
             try {
                 runAgentLoop(conv, assistantMsgId, llmMessages, toolCtx, summaryTarget,
-                        stubScenario, emitter, sendLock, closed, activeStepRef, cleanup);
+                        stubScenario, stream);
             } finally {
-                cleanup.run();
+                stream.cleanup();
             }
         });
 
-        return emitter;
+        return stream.emitter();
     }
 
     public SseEmitter reportActionResult(Long userId, Long actionId,
@@ -358,38 +312,11 @@ public class AiChatService {
         int quotaRemaining = quotaService.getQuota(userId).remaining();
         Long assistantMsgId = IdWorker.getId();
 
-        SseEmitter emitter = new SseEmitter(props.getTurnTimeoutMs() + 10_000L);
-        AtomicBoolean closed = new AtomicBoolean(false);
-        ReentrantLock sendLock = new ReentrantLock();
-        AtomicReference<Disposable> llmSubRef = new AtomicReference<>();
-        AtomicReference<Disposable> hbSubRef = new AtomicReference<>();
+        AiStream stream = new AiStream(props.turnTimeoutMs() + 10_000L,
+                () -> quotaService.releaseStreamLock(userId, lockToken));
+        stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
 
-        Runnable cleanup = () -> {
-            if (closed.compareAndSet(false, true)) {
-                Disposable hb = hbSubRef.getAndSet(null);
-                if (hb != null) hb.dispose();
-                Disposable sub = llmSubRef.getAndSet(null);
-                if (sub != null) sub.dispose();
-                quotaService.releaseStreamLock(userId, lockToken);
-            }
-        };
-
-        emitter.onCompletion(cleanup);
-        emitter.onTimeout(() -> {
-            cleanup.run();
-            safeComplete(emitter);
-        });
-        emitter.onError(e -> cleanup.run());
-
-        sendEvent(emitter, sendLock, closed, cleanup, "meta", Map.of(
-                "conversationId", String.valueOf(conv.getId()),
-                "messageId", String.valueOf(assistantMsgId),
-                "quotaRemaining", quotaRemaining
-        ));
-
-        Disposable hb = Flux.interval(Duration.ofSeconds(HEARTBEAT_SECONDS))
-                .subscribe(tick -> sendComment(emitter, sendLock, closed, cleanup, "ping"));
-        hbSubRef.set(hb);
+        stream.heartbeat();
 
         String prompt = "动作类型=" + action.getType()
                 + ", 执行状态=" + req.status()
@@ -400,54 +327,12 @@ public class AiChatService {
                 LlmMessage.user(prompt)
         ), 300);
 
-        StringBuilder fullText = new StringBuilder();
-        AtomicInteger pTok = new AtomicInteger(0);
-        AtomicInteger cTok = new AtomicInteger(0);
-
-        Disposable sub = llmRouter.streamChat(llmReq, stubScenario)
-                .timeout(Duration.ofMillis(props.getTurnTimeoutMs()))
-                .subscribe(
-                        chunk -> {
-                            if (closed.get()) return;
-                            if (chunk.promptTokens() != null) pTok.set(chunk.promptTokens());
-                            if (chunk.completionTokens() != null) cTok.set(chunk.completionTokens());
-                            if (chunk.contentDelta() != null && !chunk.contentDelta().isEmpty()) {
-                                fullText.append(chunk.contentDelta());
-                                sendEvent(emitter, sendLock, closed, cleanup, "delta",
-                                        Map.of("text", chunk.contentDelta()));
-                            }
-                        },
-                        err -> {
-                            int code = AiErrorCode.AI_UNAVAILABLE.code();
-                            String message = AiErrorCode.AI_UNAVAILABLE.message();
-                            if (err instanceof BizException be) {
-                                code = be.code();
-                                message = be.getMessage();
-                            }
-                            sendEvent(emitter, sendLock, closed, cleanup, "error", Map.of(
-                                    "code", code,
-                                    "message", message
-                            ));
-                            cleanup.run();
-                            safeComplete(emitter);
-                        },
-                        () -> {
-                            if (closed.get()) return;
-                            persistAssistantMessage(assistantMsgId, conv.getId(), userId,
-                                    fullText.toString(), List.of(), pTok.get(), cTok.get(), conv);
-                            quotaService.addBudgetTokens((long) pTok.get() + cTok.get());
-                            sendEvent(emitter, sendLock, closed, cleanup, "done", Map.of(
-                                    "usage", Map.of("promptTokens", pTok.get(), "completionTokens", cTok.get())
-                            ));
-                            cleanup.run();
-                            safeComplete(emitter);
-                        }
-                );
-        llmSubRef.set(sub);
-        if (closed.get()) {
-            sub.dispose();
-        }
-        return emitter;
+        return stream.forward(llmRouter.streamChat(llmReq, stubScenario)
+                .timeout(Duration.ofMillis(props.turnTimeoutMs())), reply -> {
+            persistAssistantMessage(conv, assistantMsgId, reply.text(), List.of(),
+                    reply.promptTokens(), reply.completionTokens());
+            quotaService.addBudgetTokens((long) reply.promptTokens() + reply.completionTokens());
+        });
     }
 
     private void runAgentLoop(AiConversation conv,
@@ -456,20 +341,16 @@ public class AiChatService {
                               AiToolContext toolCtx,
                               SummaryTarget summaryTarget,
                               String stubScenario,
-                              SseEmitter emitter,
-                              ReentrantLock sendLock,
-                              AtomicBoolean closed,
-                              AtomicReference<Disposable> activeStepRef,
-                              Runnable cleanup) {
+                              AiStream stream) {
         StringBuilder finalAnswer = new StringBuilder();
         int totalPromptTokens = 0;
         int totalCompletionTokens = 0;
-        long turnDeadline = System.currentTimeMillis() + props.getTurnTimeoutMs();
-        int maxSteps = props.getMaxToolSteps();
+        long turnDeadline = System.currentTimeMillis() + props.turnTimeoutMs();
+        int maxSteps = props.maxToolSteps();
 
         try {
             for (int step = 0; step <= maxSteps; step++) {
-                if (closed.get()) return;
+                if (stream.isClosed()) return;
 
                 long remainingMs = turnDeadline - System.currentTimeMillis();
                 if (remainingMs <= 0) {
@@ -479,7 +360,7 @@ public class AiChatService {
                 boolean forceNoTool = (step == maxSteps);
                 LlmChatRequest llmReq = new LlmChatRequest(
                         List.copyOf(llmMessages),
-                        props.getMaxTokens(),
+                        props.maxTokens(),
                         AiToolSchema.toolsForScope(toolCtx.retrievalScope()),
                         forceNoTool ? "none" : "auto");
 
@@ -494,13 +375,13 @@ public class AiChatService {
                         .timeout(Duration.ofMillis(remainingMs))
                         .subscribe(
                                 chunk -> {
-                                    if (closed.get()) return;
+                                    if (stream.isClosed()) return;
                                     if (chunk.promptTokens() != null) stepPrompt.set(chunk.promptTokens());
                                     if (chunk.completionTokens() != null) stepCompletion.set(chunk.completionTokens());
                                     if (chunk.contentDelta() != null && !chunk.contentDelta().isEmpty()) {
                                         stepText.append(chunk.contentDelta());
                                         finalAnswer.append(chunk.contentDelta());
-                                        sendEvent(emitter, sendLock, closed, cleanup, "delta",
+                                        stream.send("delta",
                                                 Map.of("text", chunk.contentDelta()));
                                     }
                                     accumulateToolCalls(toolAccMap, chunk);
@@ -511,15 +392,11 @@ public class AiChatService {
                                 },
                                 latch::countDown
                         );
-                activeStepRef.set(sub);
-                if (closed.get()) {
-                    sub.dispose();
-                    return;
-                }
+                stream.track(sub);
+                if (stream.isClosed()) return;
 
                 boolean finished = latch.await(remainingMs + 2000L, TimeUnit.MILLISECONDS);
-                activeStepRef.set(null);
-                if (closed.get()) return;
+                if (stream.isClosed()) return;
                 if (!finished) {
                     sub.dispose();
                     throw new BizException(AiErrorCode.AI_UNAVAILABLE, "回答超时，请稍后重试");
@@ -551,162 +428,84 @@ public class AiChatService {
                 llmMessages.add(LlmMessage.assistantToolCalls(stepText.toString(), calls));
                 persistToolCallAssistant(conv.getId(), conv.getUserId(), stepText.toString(), calls);
 
-                if (calls.size() == 1) {
-                    LlmToolCall tc = calls.get(0);
-                    if (closed.get()) return;
-                    String label = AiToolSchema.toolLabel(tc.name());
-                    sendEvent(emitter, sendLock, closed, cleanup, "tool_status", Map.of(
-                            "tool", tc.name(),
-                            "phase", "start",
-                            "label", label
-                    ));
-
-                    String toolOutput = toolExecutor.execute(tc.name(), tc.arguments(), toolCtx, action ->
-                            sendEvent(emitter, sendLock, closed, cleanup, "action", action));
-
-                    sendEvent(emitter, sendLock, closed, cleanup, "tool_status", Map.of(
-                            "tool", tc.name(),
-                            "phase", "end",
-                            "label", label
-                    ));
-
-                    llmMessages.add(LlmMessage.tool(tc.id(), toolOutput));
-                    persistToolResult(conv.getId(), conv.getUserId(), tc.id(), toolOutput);
-                } else {
-                    for (LlmToolCall tc : calls) {
-                        if (closed.get()) return;
-                        sendEvent(emitter, sendLock, closed, cleanup, "tool_status", Map.of(
-                                "tool", tc.name(),
-                                "phase", "start",
-                                "label", AiToolSchema.toolLabel(tc.name())
-                        ));
-                    }
-                    List<CompletableFuture<String>> futures = new ArrayList<>(calls.size());
-                    for (LlmToolCall tc : calls) {
-                        futures.add(CompletableFuture.supplyAsync(
-                                () -> toolExecutor.execute(tc.name(), tc.arguments(), toolCtx, action ->
-                                        sendEvent(emitter, sendLock, closed, cleanup, "action", action)),
-                                VIRTUAL_EXECUTOR));
-                    }
-                    for (int i = 0; i < calls.size(); i++) {
-                        if (closed.get()) return;
-                        LlmToolCall tc = calls.get(i);
-                        String toolOutput = futures.get(i).join();
-                        sendEvent(emitter, sendLock, closed, cleanup, "tool_status", Map.of(
-                                "tool", tc.name(),
-                                "phase", "end",
-                                "label", AiToolSchema.toolLabel(tc.name())
-                        ));
-                        llmMessages.add(LlmMessage.tool(tc.id(), toolOutput));
-                        persistToolResult(conv.getId(), conv.getUserId(), tc.id(), toolOutput);
-                    }
-                }
+                runTools(calls, toolCtx, stream, llmMessages);
             }
 
-            if (closed.get()) return;
+            if (stream.isClosed()) return;
 
-            String rawAnswer = finalAnswer.toString();
-            List<CitationItem> citations = resolveValidatedCitations(rawAnswer, toolCtx);
-            String cleanAnswer = stripInvalidCitations(rawAnswer, toolCtx);
+            Summary answer = validateCitations(finalAnswer.toString(), toolCtx);
+            List<CitationItem> citations = answer.citations();
+            String cleanAnswer = answer.text();
 
-            sendEvent(emitter, sendLock, closed, cleanup, "citations", citations);
-            persistAssistantMessage(assistantMsgId, conv.getId(), conv.getUserId(),
-                    cleanAnswer, citations, totalPromptTokens, totalCompletionTokens, conv);
+            stream.send("citations", citations);
+            persistAssistantMessage(conv, assistantMsgId,
+                    cleanAnswer, citations, totalPromptTokens, totalCompletionTokens);
             quotaService.addBudgetTokens((long) totalPromptTokens + totalCompletionTokens);
 
             if (summaryTarget != null && !cleanAnswer.isBlank()) {
-                CachedSummary cs = new CachedSummary(cleanAnswer, citations);
                 quotaService.putCachedSummary(summaryTarget.postId(), summaryTarget.commentCount(),
-                        serializeQuietly(cs));
+                        serializeQuietly(answer));
             }
 
-            sendEvent(emitter, sendLock, closed, cleanup, "done", Map.of(
-                    "usage", Map.of(
-                            "promptTokens", totalPromptTokens,
-                            "completionTokens", totalCompletionTokens
-                    )
-            ));
-            cleanup.run();
-            safeComplete(emitter);
+            stream.done(totalPromptTokens, totalCompletionTokens);
         } catch (Exception e) {
-            if (closed.get()) return;
-            int code = AiErrorCode.AI_UNAVAILABLE.code();
-            String message = AiErrorCode.AI_UNAVAILABLE.message();
-            if (e instanceof BizException be) {
-                code = be.code();
-                message = be.getMessage();
-            }
-            log.warn("AI Agent 循环异常 convId={} userId={} code={}", conv.getId(), conv.getUserId(), code);
-            sendEvent(emitter, sendLock, closed, cleanup, "error", Map.of(
-                    "code", code,
-                    "message", message
-            ));
-            cleanup.run();
-            safeComplete(emitter);
+            stream.error(e);
         }
     }
 
-    private SseEmitter deliverCachedSummary(Long userId, AiConversation conv, SendMessageRequest req,
-                                            CachedSummary cached, int quotaRemaining, String lockToken) {
-        AiMessage userMsg = new AiMessage();
-        userMsg.setConversationId(conv.getId());
-        userMsg.setUserId(userId);
-        userMsg.setRole(AiMessage.ROLE_USER);
-        userMsg.setContent(req.content().trim());
-        userMsg.setPageContext(serializeQuietly(req.pageContext()));
-        userMsg.setPromptTokens(0);
-        userMsg.setCompletionTokens(0);
-        messageMapper.insert(userMsg);
-
-        if (DEFAULT_TITLE.equals(conv.getTitle())) {
-            conv.setTitle(deriveTitle(req.content()));
-            conversationMapper.updateById(conv);
+    private void runTools(List<LlmToolCall> calls, AiToolContext ctx, AiStream stream, List<LlmMessage> history) {
+        for (LlmToolCall call : calls) {
+            if (stream.isClosed()) return;
+            sendToolStatus(stream, call, "start");
         }
+
+        // 单个工具直接执行，多个工具并行执行。结果始终按模型发出的调用顺序入库。
+        List<CompletableFuture<String>> outputs = new ArrayList<>(calls.size());
+        for (LlmToolCall call : calls) {
+            Supplier<String> run = () -> toolExecutor.execute(call.name(), call.arguments(), ctx,
+                    action -> stream.send("action", action));
+            outputs.add(calls.size() == 1 ? CompletableFuture.completedFuture(run.get())
+                    : CompletableFuture.supplyAsync(run, VIRTUAL_EXECUTOR));
+        }
+        for (int i = 0; i < calls.size(); i++) {
+            if (calls.size() > 1 && stream.isClosed()) return;
+            LlmToolCall call = calls.get(i);
+            String output = outputs.get(i).join();
+            sendToolStatus(stream, call, "end");
+            history.add(LlmMessage.tool(call.id(), output));
+            persistToolResult(ctx.conversationId(), ctx.userId(), call.id(), output);
+        }
+    }
+
+    private void sendToolStatus(AiStream stream, LlmToolCall call, String phase) {
+        stream.send("tool_status", Map.of("tool", call.name(), "phase", phase,
+                "label", AiToolSchema.toolLabel(call.name())));
+    }
+
+    private SseEmitter deliverCachedSummary(Long userId, AiConversation conv, SendMessageRequest req,
+                                            Summary cached, int quotaRemaining, String lockToken) {
+        persistUserMessage(conv, req);
 
         Long assistantMsgId = IdWorker.getId();
         List<CitationItem> citations = cached.citations() != null ? cached.citations() : List.of();
         String text = cached.text() != null ? cached.text() : "";
-        persistAssistantMessage(assistantMsgId, conv.getId(), userId, text, citations, 0, 0, conv);
+        persistAssistantMessage(conv, assistantMsgId, text, citations, 0, 0);
 
-        SseEmitter emitter = new SseEmitter(30_000L);
-        AtomicBoolean closed = new AtomicBoolean(false);
-        ReentrantLock sendLock = new ReentrantLock();
-        Runnable cleanup = () -> {
-            if (closed.compareAndSet(false, true)) {
-                quotaService.releaseStreamLock(userId, lockToken);
-            }
-        };
-        emitter.onCompletion(cleanup);
-        emitter.onTimeout(() -> {
-            cleanup.run();
-            safeComplete(emitter);
-        });
-        emitter.onError(e -> cleanup.run());
-
-        sendEvent(emitter, sendLock, closed, cleanup, "meta", Map.of(
-                "conversationId", String.valueOf(conv.getId()),
-                "messageId", String.valueOf(assistantMsgId),
-                "quotaRemaining", quotaRemaining
-        ));
+        AiStream stream = new AiStream(30_000L, () -> quotaService.releaseStreamLock(userId, lockToken));
+        stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
         Thread.startVirtualThread(() -> {
             try {
-                sendEvent(emitter, sendLock, closed, cleanup, "delta", Map.of("text", text));
-                sendEvent(emitter, sendLock, closed, cleanup, "citations", citations);
-                sendEvent(emitter, sendLock, closed, cleanup, "done", Map.of(
-                        "usage", Map.of("promptTokens", 0, "completionTokens", 0)
-                ));
-                safeComplete(emitter);
+                stream.send("delta", Map.of("text", text));
+                stream.send("citations", citations);
+                stream.done(0, 0);
             } finally {
-                cleanup.run();
+                stream.cleanup();
             }
         });
-        return emitter;
+        return stream.emitter();
     }
 
     private SummaryTarget resolveSummaryTarget(SendMessageRequest req, String stubScenario) {
-        if (!"SUMMARIZE_POST".equalsIgnoreCase(req.intent())) {
-            return null;
-        }
         if (stubScenario != null && !stubScenario.isBlank() && !"summarize_post".equalsIgnoreCase(stubScenario)) {
             return null;
         }
@@ -727,53 +526,30 @@ public class AiChatService {
         }
     }
 
-    private List<CitationItem> resolveValidatedCitations(String text, AiToolContext ctx) {
-        if (ctx.allCitations().isEmpty()) {
-            return List.of();
-        }
+    private Summary validateCitations(String text, AiToolContext ctx) {
+        List<CitationItem> all = ctx.allCitations();
         Map<Integer, CitationItem> matched = new LinkedHashMap<>();
-        Matcher m = CITATION_REF.matcher(text);
-        while (m.find()) {
+        String cleaned = CITATION_REF.matcher(text).replaceAll(match -> {
             try {
-                int n = Integer.parseInt(m.group(1));
-                CitationItem item = ctx.getCitationByIndex(n);
-                if (item != null) {
-                    matched.putIfAbsent(n, item);
+                int n = Integer.parseInt(match.group(1));
+                if (n > 0 && n <= all.size()) {
+                    matched.putIfAbsent(n, all.get(n - 1));
+                    return match.group();
                 }
             } catch (NumberFormatException ignored) {
-                // ignore
+                // 模型可能生成超出整数范围的编号。
             }
-        }
-        if (!matched.isEmpty()) {
-            return List.copyOf(matched.values());
-        }
-        // 若模型调用了搜索/读帖工具但正文中未手写 [^n]，兜底返回前 5 条真实引用
-        List<CitationItem> all = ctx.allCitations();
-        return all.size() <= 5 ? all : all.subList(0, 5);
-    }
-
-    private String stripInvalidCitations(String text, AiToolContext ctx) {
-        if (text == null || text.isEmpty()) {
             return "";
-        }
-        Matcher m = CITATION_REF.matcher(text);
-        StringBuilder sb = new StringBuilder();
-        while (m.find()) {
-            boolean valid = false;
-            try {
-                int n = Integer.parseInt(m.group(1));
-                valid = ctx.getCitationByIndex(n) != null;
-            } catch (NumberFormatException ignored) {
-                valid = false;
-            }
-            m.appendReplacement(sb, valid ? Matcher.quoteReplacement(m.group(0)) : "");
-        }
-        m.appendTail(sb);
-        return sb.toString();
+        });
+
+        // 正文没有可用角标时，仍展示本轮检索到的前五条真实来源。
+        List<CitationItem> citations = matched.isEmpty()
+                ? all.subList(0, Math.min(5, all.size())) : List.copyOf(matched.values());
+        return new Summary(cleaned, citations);
     }
 
     private List<LlmMessage> loadRecentHistory(Long conversationId, Long userId) {
-        int limit = props.getHistoryTurns() * 2;
+        int limit = props.historyTurns() * 2;
         List<AiMessage> rows = messageMapper.selectList(new LambdaQueryWrapper<AiMessage>()
                 .select(AiMessage::getId, AiMessage::getRole, AiMessage::getContent)
                 .eq(AiMessage::getConversationId, conversationId)
@@ -843,6 +619,23 @@ public class AiChatService {
         }
     }
 
+    private void persistUserMessage(AiConversation conv, SendMessageRequest req) {
+        AiMessage userMsg = new AiMessage();
+        userMsg.setConversationId(conv.getId());
+        userMsg.setUserId(conv.getUserId());
+        userMsg.setRole(AiMessage.ROLE_USER);
+        userMsg.setContent(req.content().trim());
+        userMsg.setPageContext(serializeQuietly(req.pageContext()));
+        userMsg.setPromptTokens(0);
+        userMsg.setCompletionTokens(0);
+        messageMapper.insert(userMsg);
+
+        if (DEFAULT_TITLE.equals(conv.getTitle())) {
+            conv.setTitle(deriveTitle(req.content()));
+            conversationMapper.updateById(conv);
+        }
+    }
+
     private void persistToolCallAssistant(Long conversationId, Long userId,
                                           String content, List<LlmToolCall> calls) {
         AiMessage msg = new AiMessage();
@@ -870,14 +663,13 @@ public class AiChatService {
         messageMapper.insert(msg);
     }
 
-    private void persistAssistantMessage(Long assistantMsgId, Long conversationId, Long userId,
+    private void persistAssistantMessage(AiConversation conv, Long assistantMsgId,
                                          String content, List<CitationItem> citations,
-                                         int promptTokens, int completionTokens,
-                                         AiConversation conv) {
+                                         int promptTokens, int completionTokens) {
         AiMessage msg = new AiMessage();
         msg.setId(assistantMsgId);
-        msg.setConversationId(conversationId);
-        msg.setUserId(userId);
+        msg.setConversationId(conv.getId());
+        msg.setUserId(conv.getUserId());
         msg.setRole(AiMessage.ROLE_ASSISTANT);
         msg.setContent(content);
         msg.setCitations(serializeQuietly(citations));
@@ -961,45 +753,6 @@ public class AiChatService {
         }
     }
 
-    private void sendEvent(SseEmitter emitter, ReentrantLock sendLock, AtomicBoolean closed,
-                           Runnable cleanup, String eventName, Object data) {
-        sendLock.lock();
-        try {
-            if (closed.get()) return;
-            try {
-                emitter.send(SseEmitter.event().name(eventName).data(data));
-            } catch (Exception e) {
-                log.debug("SSE 写事件失败 event={} err={}", eventName, e.toString());
-                cleanup.run();
-            }
-        } finally {
-            sendLock.unlock();
-        }
-    }
-
-    private void sendComment(SseEmitter emitter, ReentrantLock sendLock, AtomicBoolean closed,
-                             Runnable cleanup, String comment) {
-        sendLock.lock();
-        try {
-            if (closed.get()) return;
-            try {
-                emitter.send(SseEmitter.event().comment(comment));
-            } catch (Exception e) {
-                cleanup.run();
-            }
-        } finally {
-            sendLock.unlock();
-        }
-    }
-
-    private void safeComplete(SseEmitter emitter) {
-        try {
-            emitter.complete();
-        } catch (Exception ignored) {
-            // ignore
-        }
-    }
-
     private static class ToolCallAcc {
         String id;
         String name;
@@ -1008,5 +761,5 @@ public class AiChatService {
 
     private record SummaryTarget(Long postId, long commentCount, String cachedJson) {}
 
-    private record CachedSummary(String text, List<CitationItem> citations) {}
+    private record Summary(String text, List<CitationItem> citations) {}
 }

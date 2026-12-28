@@ -16,17 +16,7 @@ import top.katzenyasax.kuaikan.content.mapper.PostMapper;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 
-/**
- * 消费互动事件，把计数投影到 content 自己的表上。
- *
- * <b>幂等的两层都在这里</b>：
- *   1. 写事实时的唯一键（interaction 侧，重复点赞根本不产生事件）
- *   2. {@code t_consume_log(event_id, consumer)} —— 挡重复投递
- * 第 3 层是对账（CountReconciler），在别处。
- *
- * <b>去重记录与计数更新必须同事务</b>：先改计数再记日志，中间崩溃重投时会 +2；
- * 先记日志再改计数同样错。只能一起提交。
- */
+/** 消费去重记录和计数更新在同一事务内提交，重投时按事件和消费者去重。 */
 @Service
 public class InteractionEventConsumer {
 
@@ -53,17 +43,14 @@ public class InteractionEventConsumer {
         this.objectMapper = objectMapper;
     }
 
-    /**
-     * @return true = 处理成功（含"已消费过"）；false = 失败，需要 MQ 重投
-     */
+    /** 已消费的事件也返回 true，false 让 MQ 重投。 */
     @Transactional
     public boolean handle(String rawPayload) {
         InteractionChange event;
         try {
             event = objectMapper.readValue(rawPayload, InteractionChange.class);
         } catch (Exception e) {
-            // 反序列化不了的消息重投多少次都没用 —— 记 ERROR 并**返回成功**，
-            // 让它进入 MQ 的死信队列，而不是无限重试堵住整个消费组。
+            // 无法解析时记录并确认，避免同一条坏消息反复重试。
             log.error("事件反序列化失败，丢弃 payload={}", rawPayload, e);
             return true;
         }

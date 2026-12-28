@@ -9,32 +9,22 @@ import org.springframework.scheduling.annotation.Scheduled;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * outbox 轮询投递。
- *
- * 空闲时自适应退避（最长 3 秒），有待发消息时立刻恢复高频并批量标记已投递，
- * 既大幅削减空闲 MySQL 轮询 QPS，又保证投递延迟远低于 5 秒 SLA。
- */
+/** 轮询到期事件。收到 SEND_OK 后批量标记，标记前中断可能导致重复投递。 */
 public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
-    /** 退避上限：5 分钟，避免无限增长 */
-    private static final long MAX_BACKOFF_SECONDS = 300;
-    /** 空闲退避上限（毫秒）：3 秒，兼顾闲时减负与 5 秒内投递 SLA */
-    private static final long IDLE_BACKOFF_MAX_MS = 3000;
-    /** 每次清理最多执行批数 */
     private static final int MAX_PURGE_BATCHES = 20;
 
     private final OutboxMapper outboxMapper;
     private final OutboxProducer producer;
     private final OutboxProperties properties;
-    private final AtomicLong nextIdlePollAtMs = new AtomicLong(0L);
-    private final AtomicInteger idleStreak = new AtomicInteger(0);
-    private volatile int lastPurgeHour = -1;
+
+    // 仅由同一个 fixedDelay 任务读写，连续空轮询依次等待 1、2、3 秒。
+    private long nextPollAtMs;
+    private long idleDelayMs;
+    private int lastPurgeHour = -1;
 
     public OutboxRelay(OutboxMapper outboxMapper, OutboxProducer producer, OutboxProperties properties) {
         this.outboxMapper = outboxMapper;
@@ -42,29 +32,22 @@ public class OutboxRelay {
         this.properties = properties;
     }
 
-    /** 业务提交后可主动唤醒，立即重设空闲退避 */
-    public void wakeUp() {
-        idleStreak.set(0);
-        nextIdlePollAtMs.set(0L);
-    }
-
     @Scheduled(fixedDelayString = "${kuaikan.outbox.relay-interval:1s}")
     public void relay() {
         long nowMs = System.currentTimeMillis();
-        if (nowMs < nextIdlePollAtMs.get()) {
+        if (nowMs < nextPollAtMs) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
         List<OutboxEvent> pending = outboxMapper.pickPending(now, properties.getBatchSize());
         if (pending.isEmpty()) {
-            int streak = Math.min(idleStreak.incrementAndGet(), 4);
-            long delayMs = Math.min(1000L * (1L << (streak - 1)), IDLE_BACKOFF_MAX_MS);
-            nextIdlePollAtMs.set(nowMs + delayMs);
+            idleDelayMs = Math.min(idleDelayMs + 1000, 3000);
+            nextPollAtMs = nowMs + idleDelayMs;
             purgeOncePerHour(now);
             return;
         }
-        idleStreak.set(0);
-        nextIdlePollAtMs.set(0L);
+        idleDelayMs = 0;
+        nextPollAtMs = 0;
 
         List<Long> sentIds = new ArrayList<>(pending.size());
         for (OutboxEvent row : pending) {
@@ -107,14 +90,13 @@ public class OutboxRelay {
     private void retryOrAbandon(OutboxEvent row, String reason) {
         int next = (row.getRetryCount() == null ? 0 : row.getRetryCount()) + 1;
         if (next > properties.getMaxRetry()) {
-            // 放弃后事件就真丢了 —— 这正是对账不是可选项的原因（ADR 0010）。
-            // 消息类事件的"对账"是人工重放：outbox 表必须可人工重放，这是它的主要价值。
+            // 只有部分派生计数能由对账修复，其他事件需人工处理。
             outboxMapper.markAbandoned(row.getId());
             log.error("outbox 超过重试上限，放弃 eventId={} topic={} reason={}",
                     row.getEventId(), row.getTopic(), reason);
             return;
         }
-        long backoff = Math.min((1L << Math.min(next, 8)), MAX_BACKOFF_SECONDS);
+        long backoff = 1L << Math.min(next, 8); // 2、4、8 秒递增，最长 256 秒。
         outboxMapper.scheduleRetry(row.getId(), LocalDateTime.now().plusSeconds(backoff));
         log.warn("outbox 投递失败，{} 秒后重试（第 {} 次）eventId={} reason={}",
                 backoff, next, row.getEventId(), reason);

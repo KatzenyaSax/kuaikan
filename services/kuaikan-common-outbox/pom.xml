@@ -13,15 +13,7 @@
     <artifactId>kuaikan-common-outbox</artifactId>
     <name>kuaikan-common-outbox</name>
     <description>
-        本地消息表（outbox）投递基础设施。P4.0 从 interaction-service 抽出来。
-
-        放这里的理由不是"优雅"，是这份代码的正确性全靠细节：
-        eventId 必须与业务写入同事务生成、投递时原样发出不回查业务表、
-        1 秒轮询、指数退避、20 次后放弃。复制第二份的那天起，
-        两边就会开始不一样。
-
-        它是基础设施而不是业务（不违反「common 只放非业务」）：
-        t_outbox 没有任何领域语义，只有"待办事项"这一件事。
+        事务外发箱与 RocketMQ 订阅。发送方显式启用轮询，纯消费方不需要数据库。
     </description>
 
     <dependencies>
@@ -30,8 +22,12 @@
             <artifactId>kuaikan-common</artifactId>
         </dependency>
 
-        <!-- 声明为 optional：只有真正要发事件的服务才会引 rocketmq-client 与 mybatis-plus。
-             不引的服务里 OutboxAutoConfiguration 由 @ConditionalOnClass 整体跳过。 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <!-- 消费者引入 RocketMQ，启用 Outbox 的服务还需要 MyBatis-Plus。 -->
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-client</artifactId>

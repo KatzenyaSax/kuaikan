@@ -13,16 +13,6 @@ import java.util.List;
 @Mapper
 public interface PostMapper extends BaseMapper<Post> {
 
-    /**
-     * 社群时间线第一页。
-     *
-     * 用<b>行值比较</b> {@code (created_at, id) < (?, ?)} 而不是
-     * {@code created_at < ? OR (created_at = ? AND id < ?)}：前者能直接走
-     * {@code idx_community_created (community_id, status, created_at, id)}，
-     * 后者在优化器眼里是不等值组合，容易退化成额外排序。
-     *
-     * 单列 created_at 不够：并发发帖会撞同一个毫秒，只比时间会重复或跳过。
-     */
     @Select("""
             SELECT id, community_id, author_id, title, created_at FROM t_post
             WHERE community_id = #{communityId} AND status = 1
@@ -137,39 +127,17 @@ public interface PostMapper extends BaseMapper<Post> {
             """)
     int incrementCommentCountAndTouch(@Param("id") Long id, @Param("at") LocalDateTime at);
 
-    /**
-     * 评论数 ±1。**相对更新，绝不读-改-写**（同 member_count 的理由）。
-     * 强一致计数：与评论的插入/删除在同一个本地事务里。
-     */
-    @Update("UPDATE t_post SET comment_count = comment_count + 1 WHERE id = #{id}")
-    int incrementCommentCount(@Param("id") Long id);
-
     @Update("""
             UPDATE t_post SET comment_count = comment_count - 1
             WHERE id = #{id} AND comment_count > 0
             """)
     int decrementCommentCount(@Param("id") Long id);
 
-    /**
-     * 软删帖。**条件里带 {@code status = 1}**，返回受影响行数——
-     * 只有真的从 1 改成 0 才算「这次删帖生效了」。
-     *
-     * 幂等重复删（行已是 0）与并发双删（一方先提交）都返回 0，
-     * 调用方据此决定要不要写 {@code PostDeleted} 事件：重复删不该重复发事件。
-     */
+    /** 按原状态做条件更新，只有实际删除时才写删除事件。 */
     @Update("UPDATE t_post SET status = 0 WHERE id = #{id} AND status = 1")
     int softDelete(@Param("id") Long id);
 
-    /**
-     * 全量索引回填的游标分页（P6.1，供 search-service 重建索引）。
-     *
-     * 按**主键升序**翻页而不是 {@code (created_at, id)}：全量遍历只要求
-     * 「不重不漏」，主键是唯一单调且不变的键；按时间排会在有人发帖时
-     * 把新帖插到已翻过的区间，导致重复或跳过。
-     *
-     * 不走 offset（不变量 11）；{@code id > cursor} 直接续在主键上。
-     * 只返回 {@code status = 1}：已删帖不该进索引。
-     */
+    /** 搜索重建按 ID 分页，仅取可见帖子。 */
     @Select("""
             <script>
             SELECT * FROM t_post

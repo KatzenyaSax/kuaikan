@@ -25,13 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 把「事实」变成「消息」。
- *
- * 这一层只做三件事：判断该不该发、拉快照、幂等落库。
- * 具体消息文本由前端拼（"某人 赞了你的《标题》"），后端只给结构化的字段——
- * 文案是展示层的事，改文案不该动后端。
- */
+/** 通知由来源事件生成，按接收人和事件 ID 去重。 */
 @Service
 public class MessageService {
 
@@ -128,12 +122,7 @@ public class MessageService {
         return true;
     }
 
-    /**
-     * 事务**提交之后**才推送。
-     *
-     * 在事务里推的后果很具体：一旦回滚，红点已经亮了，而消息不存在。
-     * 用户点进去看到空列表，只会以为是 bug。
-     */
+    /** 事务提交后才推送，避免客户端读到未提交的消息。 */
     private void pushAfterCommit(Long userId, Message row) {
         String messageId = String.valueOf(row.getId());
         String type = row.getType();
@@ -150,27 +139,7 @@ public class MessageService {
         }
     }
 
-    /**
-     * 处理一条评论事件。
-     *
-     * <h2>接收人怎么算</h2>
-     *
-     * <pre>
-     *   帖子作者      → COMMENT（"评论了你的帖子"）
-     *   被回复者      → COMMENT（"回复了你的评论"）
-     *   正文里 @ 的人 → MENTION
-     * </pre>
-     *
-     * <h2>合并：同一接收人只留一条，COMMENT 优先于 MENTION</h2>
-     *
-     * "回复了你，同时正文里 @ 了你"是**同一次动作**，产生两条消息只会让人困惑。
-     * 这条规则让 {@code uk_user_event(user_id, source_event_id)} 两列就够用；
-     * 若允许一人多条，唯一键就得加 type，约束也就弱了。
-     *
-     * <h2>自抑制</h2>
-     *
-     * 自己评论自己的帖子、自己 @ 自己，都不该给自己发消息。
-     */
+    /** 排除本人。同一人既被评论又被提及时，只发评论通知。 */
     public boolean onCommentCreated(String rawPayload) {
         CommentCreated event;
         try {
@@ -293,24 +262,7 @@ public class MessageService {
                 like + comment + mention + follow + system);
     }
 
-    /**
-     * 处理一条关注事件 → FOLLOW 消息（P5.5.1）。
-     *
-     * <h2>三道门，全部在落库前</h2>
-     *
-     * 1. <b>自抑制</b>：{@code followerId == followeeId} 直接忽略。
-     *    user-service 已经在写路径上挡了（40210），这里是纵深防御：
-     *    消费者不该因为生产端的一个 bug 就给自己发一条"你关注了你自己"。
-     * 2. <b>24h 同人冷却</b>：命中 {@code (user_id, type='FOLLOW', actor_id, created_at > now - cooldown)}
-     *    就直接跳过落库与 SSE 并**正常 ACK**。这不是失败——
-     *    否则重投会变成无限重试，而且用户永远只会看到满屏的同一个人。
-     * 3. <b>幂等</b>：{@code uk_user_event} 挡住 MQ 重投。
-     *
-     * <h2>快照取自事件载荷，不回查 user-service</h2>
-     *
-     * {@code followerNickname / followerAvatar} 由 user-service 在写 outbox 的同一事务里固化，
-     * 所以这里不需要一次跨服务调用（见 UserFollowed 的注释）。
-     */
+    /** 自关注或冷却期内重复关注直接确认，不落库也不推送。昵称、头像来自事件快照。 */
     @Transactional
     public boolean onUserFollowed(String rawPayload) {
         UserFollowed event;
@@ -365,16 +317,7 @@ public class MessageService {
         return true;
     }
 
-    /**
-     * 处理一条封禁事件 → SYSTEM 消息。
-     *
-     * <b>接收人就是被封的人，actor 为空</b>：这不是"某人对你做了什么"，
-     * 是平台对用户做的事。前端的文案分支按 type 走，不需要 actor。
-     *
-     * <b>一个反直觉的后果</b>：封禁同时会踢下线并拒绝登录，
-     * 所以用户在被封期间看不到这条消息。它实际上是**解封后可读的审计记录**。
-     * 这是刻意的——把封禁原因写成用户可见的记录，比只留在运维日志里更负责任。
-     */
+    /** 系统通知没有操作人。被封用户解封后可查看原因。 */
     @Transactional
     public boolean onUserBanned(String rawPayload) {
         UserBanned event;
@@ -443,13 +386,7 @@ public class MessageService {
         return SnapshotService.trim(text, EXCERPT_MAX);
     }
 
-    /**
-     * 硬截断到列宽。
-     *
-     * 不能用 {@link SnapshotService#trim}：它会补一个省略号，
-     * 于是 64 字的昵称变成 65 字，VARCHAR(64) 在严格模式下直接插入失败。
-     * 关注消息的昵称/头像来自事件载荷（对方可控的输入），必须自己把宽度钉死。
-     */
+    /** 按列宽截断，不追加会占用列宽的省略号。 */
     private static String clamp(String text, int max) {
         if (text == null) {
             return null;

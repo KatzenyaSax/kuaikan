@@ -1,3 +1,4 @@
+import { readAiEvents } from '@/features/ai/sse'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { useSession } from '@/features/auth/session'
@@ -83,37 +84,18 @@ export function AiSpikePanel() {
         throw new Error(`HTTP ${String(res.status)} ${text}`)
       }
 
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buf = ''
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
-        const frames = buf.split('\n\n')
-        buf = frames.pop() ?? ''
-
-        for (const frame of frames) {
-          if (!frame.trim() || frame.trim().startsWith(':')) continue
-          const name = /^event:\s*(.+)$/m.exec(frame)?.[1]?.trim() ?? 'message'
-          const dataLines = frame
-            .split('\n')
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trimStart())
-          const rawData = dataLines.join('\n')
-
-          if (name === 'delta') {
-            try {
-              const obj = JSON.parse(rawData) as { text?: string }
-              if (obj.text) {
-                setReply((prev) => prev + obj.text)
-              }
-            } catch {
-              // ignore malformed delta
+      for await (const { name, rawData } of readAiEvents(res.body)) {
+        if (name === 'delta') {
+          try {
+            const obj = JSON.parse(rawData) as { text?: string }
+            if (obj.text) {
+              setReply((prev) => prev + obj.text)
             }
-          } else {
-            appendEvent(`[${name}] ${rawData}`)
+          } catch {
+            // ignore malformed delta
           }
+        } else {
+          appendEvent(`[${name}] ${rawData}`)
         }
       }
     } catch (err) {

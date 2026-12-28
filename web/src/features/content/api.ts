@@ -10,8 +10,6 @@ export type CommentPage = OkData<'listComments'>
 export type CommentView = NonNullable<CommentPage['items']>[number]
 export type CreateCommentBody = RequestBody<'createComment'>
 export type CreatePostBody = RequestBody<'createPost'>
-export type PostsByAuthorsBody = RequestBody<'listPostsByAuthors'>
-export type BatchPostsBody = RequestBody<'batchPosts'>
 export type BatchPostSummary = OkData<'batchPosts'>[number]
 export type UserSummary = OkData<'batchUserSummaries'>[number]
 

@@ -8,13 +8,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.api.PageResult;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
 import top.katzenyasax.kuaikan.common.error.UserErrorCode;
 import top.katzenyasax.kuaikan.common.mq.Topics;
 import top.katzenyasax.kuaikan.common.mq.UserFollowed;
-import top.katzenyasax.kuaikan.common.outbox.OutboxEvent;
 import top.katzenyasax.kuaikan.common.outbox.OutboxMapper;
 import top.katzenyasax.kuaikan.user.config.FollowProperties;
 import top.katzenyasax.kuaikan.user.domain.User;
@@ -27,9 +27,7 @@ import top.katzenyasax.kuaikan.user.web.dto.FollowUserView;
 import top.katzenyasax.kuaikan.user.web.dto.UserProfileView;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,20 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/**
- * 关注关系（P5.5.1）。写路径全部幂等，计数一律 COUNT(*)。
- *
- * <h2>写路径的语义是「设为关注 / 设为未关注」，不是「翻转」</h2>
- *
- * 与点赞一致（见 InteractionService）：重复 POST 因为 INSERT IGNORE 返回 0
- * 而**不产生第二个事件**，重复 DELETE 因为删到 0 行而不发事件。
- * 做成翻转就意味着"先查再写"，那是竞态，而且用户双击会变成一关一注。
- *
- * <h2>事件与事实在同一个本地事务</h2>
- *
- * 只有真的插进去（affectedRows == 1）才写 t_outbox；发 MQ 由 OutboxRelay 轮询负责。
- * 事务提交 = 事件一定被记住。
- */
+/** 关注关系以数据库记录为准，新增关系与关注事件在同一事务提交。 */
 @Service
 public class FollowService {
 
@@ -231,8 +216,7 @@ public class FollowService {
     private PageResult<FollowUserView> page(String sort, int size, String cursor, PageQuery query) {
         CursorCodec.Cursor c = CursorCodec.decode(cursor, sort);
         LocalDateTime at = c == null ? null
-                : LocalDateTime.ofInstant(Instant.ofEpochMilli(c.timestampMillis()),
-                        ZoneId.systemDefault());
+                : Paging.fromMillis(c.timestampMillis());
         Long cursorId = c == null ? null : c.id();
 
         // 多取一条用来判断有没有下一页，省掉一次 count
@@ -246,7 +230,7 @@ public class FollowService {
         if (rows.size() > size) {
             FollowRow last = rows.get(size - 1);
             next = CursorCodec.encode(sort,
-                    last.followedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                    Paging.toMillis(last.followedAt()),
                     last.followId());
         }
         return PageResult.of(items, next);
@@ -312,14 +296,7 @@ public class FollowService {
         return Math.max(1, Math.min(limit, MAX_LIMIT));
     }
 
-    /**
-     * 写一条 {@link UserFollowed} 到 outbox。
-     *
-     * 与关注关系在同一个本地事务里 —— 事务提交 = 事件一定被记住。
-     * 序列化失败直接抛，让整个事务回滚：宁可关注失败，也不要"关系建了但消息没了"。
-     *
-     * 昵称头像在这里固化成快照：消息记的是「关注那一刻」的对方，符合不变量 9。
-     */
+    /** 把关注者此时的昵称和头像写入事件。 */
     private void enqueueUserFollowed(User follower, Long followerId, Long followeeId) {
         UserFollowed event = new UserFollowed(
                 UUID.randomUUID().toString(),
@@ -329,17 +306,6 @@ public class FollowService {
                 follower == null ? null : follower.getNickname(),
                 follower == null ? null : follower.getAvatarUrl());
 
-        OutboxEvent row = new OutboxEvent();
-        row.setEventId(event.eventId());
-        row.setTopic(Topics.USER_FOLLOWED);
-        try {
-            row.setPayload(objectMapper.writeValueAsString(event));
-        } catch (Exception e) {
-            throw new IllegalStateException("事件序列化失败", e);
-        }
-        row.setStatus(OutboxEvent.STATUS_PENDING);
-        row.setRetryCount(0);
-        row.setNextRetryAt(LocalDateTime.now());
-        outboxMapper.insert(row);
+        outboxMapper.enqueue(Topics.USER_FOLLOWED, event.eventId(), event, objectMapper);
     }
 }

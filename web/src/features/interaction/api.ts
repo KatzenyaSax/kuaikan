@@ -57,60 +57,45 @@ export function useMyFavorites(enabled: boolean) {
   })
 }
 
-/**
- * 点赞 / 取消。
- *
- * 状态是**同步**的（interaction 直接写事实入库，响应就代表最新状态），
- * 但**计数是异步**的（要等 content 消费事件投影，允许滞后 ≤5s）。
- *
- * 所以这里做两件事：
- *   1. 立即失效 states —— 按钮马上变成正确状态
- *   2. 2 秒后再失效一次详情/评论 —— 那时计数已经被投影过来了
- *      （只失效一次的话，立刻刷新拿到的是旧计数，会看着"点了没反应"）
- */
+// 取消操作使用查询参数，避免中间代理丢弃 DELETE 请求体。
+function toggleInteraction(path: 'likes' | 'favorites', currentlyActive: boolean, body: TargetBody) {
+  const url = `${BASE}/${path}`
+  if (!currentlyActive) return api.post<void>(url, body)
+  const query = new URLSearchParams({ targetType: body.targetType, targetId: body.targetId })
+  return api.del<void>(`${url}?${query.toString()}`)
+}
+
+// 个人状态立即生效，总数由 MQ 异步更新，两秒后再拉一次。
+function useRefreshInteraction() {
+  const client = useQueryClient()
+  return (kind: 'likes' | 'favorites') => {
+    void client.invalidateQueries({ queryKey: ['interaction', 'states'] })
+    const refreshCounts = () => {
+      void client.invalidateQueries({ queryKey: ['post'] })
+      if (kind === 'likes') {
+        void client.invalidateQueries({ queryKey: ['comments'] })
+        void client.invalidateQueries({ queryKey: ['replies'] })
+      }
+    }
+    refreshCounts()
+    if (kind === 'favorites') void client.invalidateQueries({ queryKey: ['my-favorites'] })
+    window.setTimeout(refreshCounts, 2000)
+  }
+}
+
 export function useToggleLike() {
-  const queryClient = useQueryClient()
+  const refresh = useRefreshInteraction()
   return useMutation({
-    // 取消用 query 参数：DELETE 带 body 在链路上不保证被转发
-    mutationFn: ({ liked, body }: { liked: boolean; body: TargetBody }) =>
-      liked
-        ? api.del<void>(
-            `${BASE}/likes?targetType=${encodeURIComponent(body.targetType)}&targetId=${encodeURIComponent(body.targetId)}`,
-          )
-        : api.post<void>(`${BASE}/likes`, body),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['interaction', 'states'] })
-      void queryClient.invalidateQueries({ queryKey: ['post'] })
-      void queryClient.invalidateQueries({ queryKey: ['comments'] })
-      void queryClient.invalidateQueries({ queryKey: ['replies'] })
-      window.setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ['post'] })
-        void queryClient.invalidateQueries({ queryKey: ['comments'] })
-        void queryClient.invalidateQueries({ queryKey: ['replies'] })
-      }, 2000)
-    },
+    mutationFn: ({ liked, body }: { liked: boolean; body: TargetBody }) => toggleInteraction('likes', liked, body),
+    onSuccess: () => refresh('likes'),
   })
 }
 
-/** 收藏 / 取消。只有帖子可以收藏 */
 export function useToggleFavorite() {
-  const queryClient = useQueryClient()
+  const refresh = useRefreshInteraction()
   return useMutation({
     mutationFn: ({ favorited, body }: { favorited: boolean; body: TargetBody }) =>
-      favorited
-        ? api.del<void>(
-            `${BASE}/favorites?targetType=${encodeURIComponent(body.targetType)}&targetId=${encodeURIComponent(body.targetId)}`,
-          )
-        : api.post<void>(`${BASE}/favorites`, body),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['interaction', 'states'] })
-      void queryClient.invalidateQueries({ queryKey: ['post'] })
-      // 「我的收藏」列表：取消收藏后那一行必须消失，收藏后（比如在详情页点了收藏）
-      // 再回 /me 也要看得见
-      void queryClient.invalidateQueries({ queryKey: ['my-favorites'] })
-      window.setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ['post'] })
-      }, 2000)
-    },
+      toggleInteraction('favorites', favorited, body),
+    onSuccess: () => refresh('favorites'),
   })
 }

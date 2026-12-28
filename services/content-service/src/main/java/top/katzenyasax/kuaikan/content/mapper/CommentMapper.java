@@ -40,19 +40,7 @@ public interface CommentMapper extends BaseMapper<Comment> {
                                @Param("id") Long id,
                                @Param("limit") int limit);
 
-    /**
-     * 一级评论第一页，**按热度**。
-     *
-     * 热度 = {@code like_count + reply_count}（与帖子的口径同构：点赞 + 回复）。
-     * 并列时按创建时间**正序**——同热度下先说的更有价值。
-     *
-     * <b>会 filesort</b>：排序键是表达式，走不了
-     * {@code idx_post_root_comment (post_id, root_comment_id, created_at, id)}。
-     * 一个帖子的评论数是有限且小的（几十到几百），可以接受。
-     *
-     * <b>不复用 {@code idx_...} 覆盖</b>：这里没有 status 过滤——不变量规定
-     * {@code status=0} 的评论一定有回复，列表本来就该显示 tombstone 占位。
-     */
+    /** 热度表达式须与 CommentService.hotScore 一致。 */
     @Select("""
             SELECT * FROM t_comment
             WHERE post_id = #{postId} AND root_comment_id IS NULL
@@ -61,13 +49,7 @@ public interface CommentMapper extends BaseMapper<Comment> {
             """)
     List<Comment> topFirstPageHot(@Param("postId") Long postId, @Param("limit") int limit);
 
-    /**
-     * 热度序后续页。
-     *
-     * 条件读法：分数更小，或者**分数相同且 (created_at, id) 更大**。
-     * 后半段用行值比较 {@code (created_at, id) > (?, ?)}，比
-     * {@code created_at > ? OR (created_at = ? AND id > ?)} 更清晰也不容易写错。
-     */
+    /** 按热度、时间和 ID 继续翻页。 */
     @Select("""
             SELECT * FROM t_comment
             WHERE post_id = #{postId} AND root_comment_id IS NULL
@@ -122,14 +104,7 @@ public interface CommentMapper extends BaseMapper<Comment> {
             """)
     int decrementReplyCount(@Param("id") Long id);
 
-    /**
-     * 一批帖子在窗口内新增的可见评论数。
-     *
-     * <b>只算 status=1</b>：tombstone（status=0）是"已删除但有回复"的占位，
-     * 它不该算作新增互动——否则删一条评论反而让热度涨。
-     *
-     * 按 post_id 分组返回，没出现的帖子由调用方补 0。
-     */
+    /** 按帖子统计窗口内新增的可见评论。 */
     @Select("""
             <script>
             SELECT post_id AS postId, COUNT(*) AS cnt FROM t_comment

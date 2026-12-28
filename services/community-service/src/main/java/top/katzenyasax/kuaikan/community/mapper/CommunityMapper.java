@@ -83,21 +83,7 @@ public interface CommunityMapper extends BaseMapper<Community> {
     MembershipStateRow selectMembershipStateByNameKey(@Param("nameKey") String nameKey,
                                                       @Param("userId") Long userId);
 
-    /**
-     * 按名称取社群并**加行锁**，用于所有会改动成员关系的写路径。
-     *
-     * 为什么必须加锁：加入/退出的流程是"改成员行 + 改 member_count"两条语句，
-     * 而"加入"的第一步是插入成员行——如果同一 (社群,用户) 已存在，这次 insert
-     * 会因唯一键失败，**InnoDB 会在失败的索引记录上留下共享锁**。两个并发事务
-     * 各持一个 S 锁、又都想把它升级成 X 锁，就是死锁。
-     *
-     * 抓到的现场：10 个并发加入触发
-     * `DeadlockLoserDataAccessException ... CommunityMemberMapper.revive`。
-     *
-     * 解法不是加重试，而是**给所有成员变更事务一个统一的、最先获取的锁点**：
-     * 社群行。这样同一社群的加入/退出被串行化，锁顺序固定，不可能成环。
-     * 加入社群是低频操作，串行化的代价可以忽略。
-     */
+    /** 加入、退出、封禁都先锁社群行，避免并发写成员记录时出现锁升级冲突。 */
     @Select("""
             SELECT * FROM t_community
             WHERE name_key = #{nameKey} AND status = 1
@@ -124,15 +110,7 @@ public interface CommunityMapper extends BaseMapper<Community> {
             """)
     int decrementMemberCount(@Param("id") Long id);
 
-    /**
-     * 覆盖写入管理员可编辑的三样信息。
-     *
-     * **不用 {@code updateById}**：MyBatis-Plus 默认跳过 null 字段，
-     * 于是「管理员清空公告」会变成「什么都没发生」——那种失败没有任何报错。
-     * 这里三条 SET 一律写出，null 就是真的写 NULL。
-     *
-     * {@code jdbcType} 同上：avatar_url / announcement 允许写回 NULL。
-     */
+    /** 显式写入 NULL 才能清空头像和公告。 */
     @Update("""
             UPDATE t_community
             SET description = #{description,jdbcType=VARCHAR},
@@ -145,13 +123,7 @@ public interface CommunityMapper extends BaseMapper<Community> {
                    @Param("avatarUrl") String avatarUrl,
                    @Param("announcement") String announcement);
 
-    /**
-     * 转移管理员：只改 owner_id。
-     *
-     * 成员行**不动**：原管理员降为普通成员（他那行本来就是 role=0 的在社成员），
-     * 新管理员那行也是。单管理员制下 role 列没有写入者，P7 也不启用它
-     * （p7-community-admin.md §1.2：多管理员不在本期）。
-     */
+    /** 管理员身份以 owner_id 为准。 */
     @Update("UPDATE t_community SET owner_id = #{ownerId} WHERE id = #{id} AND status = 1")
     int updateOwner(@Param("id") Long id, @Param("ownerId") Long ownerId);
 }

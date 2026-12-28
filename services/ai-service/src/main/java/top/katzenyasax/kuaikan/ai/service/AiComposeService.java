@@ -4,8 +4,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
 import top.katzenyasax.kuaikan.ai.config.AiProperties;
 import top.katzenyasax.kuaikan.ai.feign.CommunityClient;
 import top.katzenyasax.kuaikan.ai.feign.ContentClient;
@@ -14,16 +12,11 @@ import top.katzenyasax.kuaikan.ai.llm.LlmMessage;
 import top.katzenyasax.kuaikan.ai.llm.LlmRouter;
 import top.katzenyasax.kuaikan.ai.web.dto.ComposeRequest;
 import top.katzenyasax.kuaikan.common.api.Result;
-import top.katzenyasax.kuaikan.common.error.AiErrorCode;
-import top.katzenyasax.kuaikan.common.error.BizException;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 编辑器内联帮写（P8.2）：无会话持久化，扣减用户日配额，直接流式产出草稿建议。
@@ -32,7 +25,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public class AiComposeService {
 
     private static final Logger log = LoggerFactory.getLogger(AiComposeService.class);
-    private static final long HEARTBEAT_SECONDS = 15L;
 
     private final AiQuotaService quotaService;
     private final AiProfileService profileService;
@@ -66,83 +58,16 @@ public class AiComposeService {
             throw e;
         }
 
-        SseEmitter emitter = new SseEmitter(props.getTurnTimeoutMs() + 10_000L);
-        AtomicBoolean closed = new AtomicBoolean(false);
-        Object sendLock = new Object();
-        AtomicReference<Disposable> llmSubRef = new AtomicReference<>();
-        AtomicReference<Disposable> hbSubRef = new AtomicReference<>();
-
-        Runnable cleanup = () -> {
-            if (closed.compareAndSet(false, true)) {
-                Disposable hb = hbSubRef.getAndSet(null);
-                if (hb != null) hb.dispose();
-                Disposable sub = llmSubRef.getAndSet(null);
-                if (sub != null) sub.dispose();
-                quotaService.releaseStreamLock(userId, lockToken);
-            }
-        };
-
-        emitter.onCompletion(cleanup);
-        emitter.onTimeout(() -> {
-            cleanup.run();
-            safeComplete(emitter);
-        });
-        emitter.onError(e -> cleanup.run());
-
-        sendEvent(emitter, sendLock, closed, cleanup, "meta", Map.of(
-                "quotaRemaining", quotaRemaining
-        ));
-
-        Disposable hb = Flux.interval(Duration.ofSeconds(HEARTBEAT_SECONDS))
-                .subscribe(tick -> sendComment(emitter, sendLock, closed, cleanup, "ping"));
-        hbSubRef.set(hb);
+        AiStream stream = new AiStream(props.turnTimeoutMs() + 10_000L,
+                () -> quotaService.releaseStreamLock(userId, lockToken));
+        stream.send("meta", Map.of("quotaRemaining", quotaRemaining));
+        stream.heartbeat();
 
         LlmChatRequest llmReq = buildComposeRequest(userId, req);
-        AtomicInteger pTok = new AtomicInteger(0);
-        AtomicInteger cTok = new AtomicInteger(0);
-
-        Disposable sub = llmRouter.streamChat(llmReq, stubScenario)
-                .timeout(Duration.ofMillis(props.getTurnTimeoutMs()))
-                .subscribe(
-                        chunk -> {
-                            if (closed.get()) return;
-                            if (chunk.promptTokens() != null) pTok.set(chunk.promptTokens());
-                            if (chunk.completionTokens() != null) cTok.set(chunk.completionTokens());
-                            if (chunk.contentDelta() != null && !chunk.contentDelta().isEmpty()) {
-                                sendEvent(emitter, sendLock, closed, cleanup, "delta",
-                                        Map.of("text", chunk.contentDelta()));
-                            }
-                        },
-                        err -> {
-                            int code = AiErrorCode.AI_UNAVAILABLE.code();
-                            String message = AiErrorCode.AI_UNAVAILABLE.message();
-                            if (err instanceof BizException be) {
-                                code = be.code();
-                                message = be.getMessage();
-                            }
-                            log.warn("AI 帮写流式失败 userId={} code={}", userId, code);
-                            sendEvent(emitter, sendLock, closed, cleanup, "error", Map.of(
-                                    "code", code,
-                                    "message", message
-                            ));
-                            cleanup.run();
-                            safeComplete(emitter);
-                        },
-                        () -> {
-                            if (closed.get()) return;
-                            quotaService.addBudgetTokens((long) pTok.get() + cTok.get());
-                            sendEvent(emitter, sendLock, closed, cleanup, "done", Map.of(
-                                    "usage", Map.of("promptTokens", pTok.get(), "completionTokens", cTok.get())
-                            ));
-                            cleanup.run();
-                            safeComplete(emitter);
-                        }
-                );
-        llmSubRef.set(sub);
-        if (closed.get()) {
-            sub.dispose();
-        }
-        return emitter;
+        return stream.forward(llmRouter.streamChat(llmReq, stubScenario)
+                .timeout(Duration.ofMillis(props.turnTimeoutMs())), reply -> {
+            quotaService.addBudgetTokens((long) reply.promptTokens() + reply.completionTokens());
+        });
     }
 
     private LlmChatRequest buildComposeRequest(Long userId, ComposeRequest req) {
@@ -193,38 +118,6 @@ public class AiComposeService {
         }
 
         messages.add(LlmMessage.user(draft.isEmpty() ? "请帮我起草一段内容。" : draft));
-        return new LlmChatRequest(messages, props.getMaxTokens());
-    }
-
-    private void sendEvent(SseEmitter emitter, Object sendLock, AtomicBoolean closed,
-                           Runnable cleanup, String eventName, Object data) {
-        synchronized (sendLock) {
-            if (closed.get()) return;
-            try {
-                emitter.send(SseEmitter.event().name(eventName).data(data));
-            } catch (Exception e) {
-                cleanup.run();
-            }
-        }
-    }
-
-    private void sendComment(SseEmitter emitter, Object sendLock, AtomicBoolean closed,
-                             Runnable cleanup, String comment) {
-        synchronized (sendLock) {
-            if (closed.get()) return;
-            try {
-                emitter.send(SseEmitter.event().comment(comment));
-            } catch (Exception e) {
-                cleanup.run();
-            }
-        }
-    }
-
-    private void safeComplete(SseEmitter emitter) {
-        try {
-            emitter.complete();
-        } catch (Exception ignored) {
-            // ignore
-        }
+        return new LlmChatRequest(messages, props.maxTokens());
     }
 }

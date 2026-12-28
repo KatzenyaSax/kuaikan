@@ -160,29 +160,6 @@ public class LoginService {
         }
     }
 
-    /** 从 Authorization 解析当前用户（P1.2 由本服务自验；P1.3 起网关也会验） */
-    public User requireUserFromAccessToken(String accessToken) {
-        JWTClaimsSet claims;
-        try {
-            claims = tokenService.verify(accessToken, "access");
-        } catch (IllegalArgumentException e) {
-            throw new BizException(CommonErrorCode.UNAUTHORIZED);
-        }
-        String jti = claims.getJWTID();
-        if (!sessionService.isAccessActive(jti)) {
-            // 已登出 / 被踢下线 / 被封禁
-            throw new BizException(CommonErrorCode.UNAUTHORIZED);
-        }
-        User user = userMapper.selectById(tokenService.subjectOf(claims));
-        if (user == null || user.getDeletedAt() != null) {
-            throw new BizException(CommonErrorCode.UNAUTHORIZED);
-        }
-        if (user.getStatus() != null && user.getStatus() == UserStatus.BANNED.code()) {
-            throw new BizException(AuthErrorCode.ACCOUNT_BANNED);
-        }
-        return user;
-    }
-
     /**
      * 按 userId 取"仍然可用"的用户。
      *

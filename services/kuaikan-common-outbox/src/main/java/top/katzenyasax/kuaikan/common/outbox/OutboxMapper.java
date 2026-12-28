@@ -1,6 +1,8 @@
 package top.katzenyasax.kuaikan.common.outbox;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -10,27 +12,24 @@ import org.apache.ibatis.annotations.Update;
 import java.time.LocalDateTime;
 import java.util.List;
 
-/**
- * `t_outbox` 的读写。
- *
- * ⚠️ <b>使用方必须把本包纳入 Mapper 扫描</b>。这个类不在各服务的
- * {@code @SpringBootApplication} 包下，MyBatis-Plus 的自动扫描找不到它。
- *
- * 正确做法是在服务的启动类上显式声明：
- * <pre>
- * &#64;MapperScan({"top.katzenyasax.kuaikan.content.mapper",
- *              "top.katzenyasax.kuaikan.common.outbox"})
- * </pre>
- *
- * 注意加上 {@code @MapperScan} 会**关掉 MyBatis-Plus 的自动扫描**
- * （它带 {@code @ConditionalOnMissingBean(MapperScannerConfigurer.class)}），
- * 所以服务自己的 mapper 包也必须一起列进去，漏了会在启动时报找不到 Mapper。
- *
- * 失败是响亮的（启动期 NoSuchBeanDefinitionException），不是静默的 ——
- * 这也是没在 auto-config 里替使用者做扫描的原因：那会让上面这条依赖关系变成隐式的。
- */
 @Mapper
 public interface OutboxMapper extends BaseMapper<OutboxEvent> {
+
+    /** 在调用方的业务事务中保存快照。序列化失败必须回滚整笔业务写入。 */
+    default void enqueue(String topic, String eventId, Object event, ObjectMapper json) {
+        OutboxEvent row = new OutboxEvent();
+        row.setEventId(eventId);
+        row.setTopic(topic);
+        try {
+            row.setPayload(json.writeValueAsString(event));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("事件序列化失败 topic=" + topic, e);
+        }
+        row.setStatus(OutboxEvent.STATUS_PENDING);
+        row.setRetryCount(0);
+        row.setNextRetryAt(LocalDateTime.now());
+        insert(row);
+    }
 
     /**
      * 取一批待投递事件。
@@ -45,9 +44,6 @@ public interface OutboxMapper extends BaseMapper<OutboxEvent> {
             LIMIT #{limit}
             """)
     List<OutboxEvent> pickPending(@Param("now") LocalDateTime now, @Param("limit") int limit);
-
-    @Update("UPDATE t_outbox SET status = 1 WHERE id = #{id} AND status = 0")
-    int markSent(@Param("id") Long id);
 
     @Update("""
             <script>

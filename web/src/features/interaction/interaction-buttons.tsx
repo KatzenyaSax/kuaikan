@@ -12,7 +12,9 @@ import { ApiError } from '@/shared/api/api-error'
 import { cn } from '@/shared/lib/cn'
 import { Toast } from '@/shared/ui/toast'
 
-function useInteractionErrorToast() {
+function useInteractionFeedback() {
+  const navigate = useNavigate()
+  const status = useSession((s) => s.status)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const timerRef = useRef<number | null>(null)
 
@@ -53,7 +55,16 @@ function useInteractionErrorToast() {
         )
       : null
 
-  return { clear, showError, toastPortal }
+  function canSubmit() {
+    if (status !== 'authenticated') {
+      void navigate('/login')
+      return false
+    }
+    clear()
+    return true
+  }
+
+  return { canSubmit, showError, toastPortal }
 }
 
 export function LikeButton({
@@ -69,24 +80,11 @@ export function LikeButton({
   count: number
   compact?: boolean
 }) {
-  const navigate = useNavigate()
-  const status = useSession((s) => s.status)
   const toggle = useToggleLike()
-  const { clear, showError, toastPortal } = useInteractionErrorToast()
+  const { canSubmit, showError, toastPortal } = useInteractionFeedback()
 
   const handleClick = () => {
-    if (status !== 'authenticated') {
-      void navigate('/login')
-      return
-    }
-    clear()
-    toggle.mutate(
-      {
-        liked,
-        body: { targetType, targetId },
-      },
-      { onError: showError },
-    )
+    if (canSubmit()) toggle.mutate({ liked, body: { targetType, targetId } }, { onError: showError })
   }
 
   return (
@@ -123,24 +121,11 @@ export function FavoriteButton({
   favorited: boolean
   count: number
 }) {
-  const navigate = useNavigate()
-  const status = useSession((s) => s.status)
   const toggle = useToggleFavorite()
-  const { clear, showError, toastPortal } = useInteractionErrorToast()
+  const { canSubmit, showError, toastPortal } = useInteractionFeedback()
 
   const handleClick = () => {
-    if (status !== 'authenticated') {
-      void navigate('/login')
-      return
-    }
-    clear()
-    toggle.mutate(
-      {
-        favorited,
-        body: { targetType: 'post', targetId },
-      },
-      { onError: showError },
-    )
+    if (canSubmit()) toggle.mutate({ favorited, body: { targetType: 'post', targetId } }, { onError: showError })
   }
 
   return (

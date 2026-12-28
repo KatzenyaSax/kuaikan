@@ -18,6 +18,10 @@
             <groupId>top.katzenyasax.kuaikan</groupId>
             <artifactId>kuaikan-common</artifactId>
         </dependency>
+        <dependency>
+            <groupId>top.katzenyasax.kuaikan</groupId>
+            <artifactId>kuaikan-common-outbox</artifactId>
+        </dependency>
         <!-- 身份上下文 + Feign 身份传播。缺这个依赖会导致：
              服务读到 header 却没人构造 UserContext → 永远匿名；
              Feign 调用不转发身份 → 下游看不到用户。且完全静默。 -->
@@ -62,8 +66,7 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
-        <!-- 版本由 SCA BOM 管理：rocketmq-client 5.3.1（Remoting，不用 Proxy）。
-             search 只是纯消费方，只引 client，不引 common-outbox -->
+        <!-- 仅使用 RocketSubscription，保持本服务的 Outbox 投递关闭。 -->
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-client</artifactId>

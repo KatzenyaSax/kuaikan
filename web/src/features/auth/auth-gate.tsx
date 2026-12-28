@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { useSession } from '@/features/auth/session'
-import { Card, CardDescription } from '@/shared/ui/card'
 import { Skeleton } from '@/shared/ui/skeleton'
 
 export function AuthBootstrap({ children }: { children: React.ReactNode }) {
@@ -32,12 +31,4 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>
-}
-
-export function ErrorBanner({ message }: { message: string }) {
-  return (
-    <Card className="border-danger/40">
-      <CardDescription className="text-danger">{message}</CardDescription>
-    </Card>
-  )
 }

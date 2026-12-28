@@ -41,7 +41,7 @@ public class AiCleanupTask {
 
     @Scheduled(cron = "0 30 3 * * *")
     public void cleanupExpiredConversations() {
-        LocalDateTime cutoff = LocalDateTime.now().minusDays(props.getRetentionDays());
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(props.retentionDays());
         List<AiConversation> expired = conversationMapper.selectList(
                 new LambdaQueryWrapper<AiConversation>()
                         .select(AiConversation::getId)

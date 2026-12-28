@@ -94,13 +94,13 @@ public class InternalAdminController {
             case "HYBRID" -> {
                 float[] vec = embeddingClient.embedOne(query);
                 yield Result.ok(es.searchPostChunksHybridRrf(
-                        query, vec, List.of(), props.getEmbedding().getRrfK(), limit));
+                        query, vec, List.of(), props.embedding().rrfK(), limit));
             }
             case "HYBRID_RERANK" -> {
                 float[] vec = embeddingClient.embedOne(query);
-                int rrfDepth = Math.max(limit, props.getRerank().getCandidateLimit());
+                int rrfDepth = Math.max(limit, props.rerank().candidateLimit());
                 List<ChunkSearchHit> candidates = es.searchPostChunksHybridRrf(
-                        query, vec, List.of(), props.getEmbedding().getRrfK(), rrfDepth);
+                        query, vec, List.of(), props.embedding().rrfK(), rrfDepth);
                 yield Result.ok(searchService.rerankPostHits(query, candidates, limit));
             }
             default -> throw new BizException(CommonErrorCode.PARAM_INVALID,

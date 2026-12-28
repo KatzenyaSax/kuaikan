@@ -1,17 +1,14 @@
 package top.katzenyasax.kuaikan.ai.tool;
 
-import top.katzenyasax.kuaikan.ai.web.dto.ActionProposalView;
 import top.katzenyasax.kuaikan.ai.web.dto.CitationItem;
 import top.katzenyasax.kuaikan.ai.web.dto.PageContextDto;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 单轮对话内的工具执行上下文：维护引用白名单、检索范围、页面上下文与写提议收集列表。
+ * 单轮对话内的工具执行上下文：维护引用白名单、检索范围和页面上下文。
  */
 public class AiToolContext {
 
@@ -24,15 +21,8 @@ public class AiToolContext {
     private final Long messageId;
     private final String retrievalScope;
     private final PageContextDto pageContext;
-    private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, CitationItem> byKey = new LinkedHashMap<>();
-    private final Map<Integer, CitationItem> byIndex = new LinkedHashMap<>();
-    private final List<ActionProposalView> proposedActions = new ArrayList<>();
     private boolean profileProposedInTurn;
-
-    public AiToolContext(Long userId, Long conversationId, Long messageId) {
-        this(userId, conversationId, messageId, SCOPE_ALL, null);
-    }
 
     public AiToolContext(Long userId, Long conversationId, Long messageId,
                          String retrievalScope, PageContextDto pageContext) {
@@ -53,110 +43,32 @@ public class AiToolContext {
         return registerPostCitation(postId, "POST", title, communityName, authorNickname);
     }
 
-    public int registerPostCitation(String postId, String sourceType,
-                                    String title, String communityName, String authorNickname) {
-        if (postId == null || postId.isBlank()) {
-            return -1;
-        }
-        String key = "POST:" + postId;
-        lock.lock();
-        try {
-            CitationItem existing = byKey.get(key);
-            if (existing != null) {
-                return existing.n();
-            }
-            int nextN = byIndex.size() + 1;
-            CitationItem item = new CitationItem(
-                    nextN,
-                    postId,
-                    null,
-                    sourceType != null ? sourceType : "POST",
-                    title != null ? title : "无标题",
-                    communityName != null ? communityName : "",
-                    authorNickname != null ? authorNickname : "");
-            byKey.put(key, item);
-            byIndex.put(nextN, item);
-            return nextN;
-        } finally {
-            lock.unlock();
-        }
+    // 工具会并发返回结果。锁内仅分配编号和保存引用，编号和插入顺序始终一致。
+    public synchronized int registerPostCitation(String postId, String sourceType, String title,
+                                                 String communityName, String authorNickname) {
+        if (postId == null || postId.isBlank()) return -1;
+        return byKey.computeIfAbsent("POST:" + postId, key -> new CitationItem(
+                byKey.size() + 1, postId, null, sourceType != null ? sourceType : "POST",
+                title != null ? title : "无标题",
+                communityName != null ? communityName : "",
+                authorNickname != null ? authorNickname : "")).n();
     }
 
-    public int registerNoteCitation(String noteId, String title) {
-        if (noteId == null || noteId.isBlank()) {
-            return -1;
-        }
-        String key = "NOTE:" + noteId;
-        lock.lock();
-        try {
-            CitationItem existing = byKey.get(key);
-            if (existing != null) {
-                return existing.n();
-            }
-            int nextN = byIndex.size() + 1;
-            CitationItem item = new CitationItem(
-                    nextN,
-                    null,
-                    noteId,
-                    "NOTE",
-                    title != null ? title : "无标题笔记",
-                    "我的笔记",
-                    "");
-            byKey.put(key, item);
-            byIndex.put(nextN, item);
-            return nextN;
-        } finally {
-            lock.unlock();
-        }
+    public synchronized int registerNoteCitation(String noteId, String title) {
+        if (noteId == null || noteId.isBlank()) return -1;
+        return byKey.computeIfAbsent("NOTE:" + noteId, key -> new CitationItem(
+                byKey.size() + 1, null, noteId, "NOTE",
+                title != null ? title : "无标题笔记", "我的笔记", "")).n();
     }
 
-    public CitationItem getCitationByIndex(int n) {
-        lock.lock();
-        try {
-            return byIndex.get(n);
-        } finally {
-            lock.unlock();
-        }
+    public synchronized List<CitationItem> allCitations() {
+        return List.copyOf(byKey.values());
     }
 
-    public List<CitationItem> allCitations() {
-        lock.lock();
-        try {
-            return List.copyOf(byIndex.values());
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public void addAction(ActionProposalView action) {
-        lock.lock();
-        try {
-            proposedActions.add(action);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public List<ActionProposalView> proposedActions() {
-        lock.lock();
-        try {
-            return List.copyOf(proposedActions);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    public boolean markProfileProposed() {
-        lock.lock();
-        try {
-            if (profileProposedInTurn) {
-                return false;
-            }
-            profileProposedInTurn = true;
-            return true;
-        } finally {
-            lock.unlock();
-        }
+    public synchronized boolean markProfileProposed() {
+        if (profileProposedInTurn) return false;
+        profileProposedInTurn = true;
+        return true;
     }
 
     public static String normalizeScope(String raw) {

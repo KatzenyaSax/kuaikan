@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import top.katzenyasax.kuaikan.common.api.CursorCodec;
+import top.katzenyasax.kuaikan.common.api.Paging;
 import top.katzenyasax.kuaikan.common.api.Result;
 import top.katzenyasax.kuaikan.common.error.BizException;
 import top.katzenyasax.kuaikan.common.error.CommonErrorCode;
@@ -25,9 +26,7 @@ import top.katzenyasax.kuaikan.notification.web.dto.MessagePage;
 import top.katzenyasax.kuaikan.notification.web.dto.MessageView;
 import top.katzenyasax.kuaikan.notification.web.dto.UnreadView;
 
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -75,8 +74,7 @@ public class NotificationController {
         CursorCodec.Cursor c = CursorCodec.decode(cursor, SORT_MESSAGES);
 
         String normalizedType = (type != null && !type.isBlank()) ? normalizeType(type) : null;
-        LocalDateTime ts = c == null ? null : LocalDateTime.ofInstant(
-                Instant.ofEpochMilli(c.timestampMillis()), ZoneId.systemDefault());
+        LocalDateTime ts = c == null ? null : Paging.fromMillis(c.timestampMillis());
         Long cursorId = c == null ? null : c.id();
 
         List<Message> rows = messageMapper.pageMessages(userId, normalizedType, ts, cursorId, size + 1);
@@ -89,7 +87,7 @@ public class NotificationController {
         String next = null;
         if (hasMore && !items.isEmpty()) {
             Message last = rows.get(size - 1);
-            long millis = last.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            long millis = Paging.toMillis(last.getCreatedAt());
             next = CursorCodec.encode(SORT_MESSAGES, millis, last.getId());
         }
         return Result.ok(new MessagePage(items, next));

@@ -2,7 +2,7 @@ import { AtSign, Heart, MessageCircle, Sparkles, UserPlus, X } from 'lucide-reac
 import type { LiveSseEvent, MessageType } from '@/features/notification/api'
 import { MESSAGE_TABS } from './api'
 
-function MessageTypeIcon({
+export function MessageTypeIcon({
   type,
   className = 'h-3.5 w-3.5',
 }: {

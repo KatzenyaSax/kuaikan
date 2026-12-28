@@ -45,14 +45,14 @@ public class EmbeddingClient {
 
     public EmbeddingClient(ObjectMapper json, SearchProperties props) {
         this.json = json;
-        this.config = props.getEmbedding();
+        this.config = props.embedding();
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(config.getConnectTimeout())
+                .connectTimeout(config.connectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(config.getReadTimeout());
-        String baseUrl = config.getBaseUrl() == null ? "" : config.getBaseUrl().replaceAll("/+$", "");
+        factory.setReadTimeout(config.readTimeout());
+        String baseUrl = config.baseUrl() == null ? "" : config.baseUrl().replaceAll("/+$", "");
         this.rest = RestClient.builder()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
@@ -79,7 +79,7 @@ public class EmbeddingClient {
         if (texts == null || texts.isEmpty()) {
             return List.of();
         }
-        int batchSize = Math.max(1, config.getBatchSize());
+        int batchSize = Math.max(1, config.batchSize());
         List<float[]> out = new ArrayList<>(texts.size());
         for (int from = 0; from < texts.size(); from += batchSize) {
             List<String> batch = texts.subList(from, Math.min(from + batchSize, texts.size()));
@@ -90,7 +90,7 @@ public class EmbeddingClient {
 
     private List<float[]> embedBatch(List<String> batch) {
         Map<String, Object> body = new LinkedHashMap<>(2);
-        body.put("model", config.getModel());
+        body.put("model", config.model());
         body.put("input", batch);
         String payload = write(body);
 
@@ -99,8 +99,8 @@ public class EmbeddingClient {
             RestClient.RequestBodySpec req = rest.post()
                     .uri("/v1/embeddings")
                     .contentType(MediaType.APPLICATION_JSON);
-            if (config.getApiKey() != null && !config.getApiKey().isBlank()) {
-                req.header(HttpHeaders.AUTHORIZATION, "Bearer " + config.getApiKey().strip());
+            if (config.apiKey() != null && !config.apiKey().isBlank()) {
+                req.header(HttpHeaders.AUTHORIZATION, "Bearer " + config.apiKey().strip());
             }
             byte[] raw = req.body(payload.getBytes(StandardCharsets.UTF_8))
                     .retrieve()

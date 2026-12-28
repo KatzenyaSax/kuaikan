@@ -45,23 +45,23 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     @Override
     public Flux<LlmStreamChunk> streamChat(LlmChatRequest request, String stubScenario) {
-        String apiKey = props.getApiKey();
+        String apiKey = props.apiKey();
         if (apiKey == null || apiKey.isBlank()) {
             log.warn("LLM 调用跳过：未配置 DEEPSEEK_API_KEY");
             return Flux.error(new BizException(AiErrorCode.AI_UNAVAILABLE));
         }
 
-        String baseUrl = props.getBaseUrl() == null ? "" : props.getBaseUrl().replaceAll("/+$", "");
+        String baseUrl = props.baseUrl() == null ? "" : props.baseUrl().replaceAll("/+$", "");
         if (baseUrl.isBlank()) {
             log.warn("LLM 调用跳过：base-url 为空");
             return Flux.error(new BizException(AiErrorCode.AI_UNAVAILABLE));
         }
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", props.getModel());
+        body.put("model", props.model());
         body.put("stream", true);
         body.put("stream_options", Map.of("include_usage", true));
-        body.put("max_tokens", request.maxTokens() > 0 ? request.maxTokens() : props.getMaxTokens());
+        body.put("max_tokens", request.maxTokens() > 0 ? request.maxTokens() : props.maxTokens());
         body.put("messages", request.messages().stream().map(this::serializeMessage).toList());
         if (request.tools() != null && !request.tools().isEmpty()) {
             body.put("tools", request.tools());
@@ -90,7 +90,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 .filter(data -> !data.isEmpty())
                 .takeWhile(data -> !"[DONE]".equals(data))
                 .map(this::parseChunk)
-                .timeout(Duration.ofMillis(props.getFirstTokenTimeoutMs()))
+                .timeout(Duration.ofMillis(props.firstTokenTimeoutMs()))
                 .onErrorMap(e -> {
                     if (e instanceof BizException be) {
                         return be;

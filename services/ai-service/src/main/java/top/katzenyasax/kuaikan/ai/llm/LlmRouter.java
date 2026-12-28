@@ -23,7 +23,7 @@ public class LlmRouter {
     }
 
     public Flux<LlmStreamChunk> streamChat(LlmChatRequest request, String stubScenario) {
-        if (props.isStubEnabled() && stubScenario != null && !stubScenario.isBlank()) {
+        if (props.stubEnabled() && stubScenario != null && !stubScenario.isBlank()) {
             return stubClient.streamChat(request, stubScenario.trim());
         }
         return realClient.streamChat(request, null);

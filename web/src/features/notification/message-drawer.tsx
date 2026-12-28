@@ -1,14 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import {
-  AtSign,
-  Bell,
-  CheckCheck,
-  Heart,
-  MessageCircle,
-  Sparkles,
-  UserPlus,
-} from 'lucide-react'
+import { Bell, CheckCheck, Sparkles } from 'lucide-react'
+import { MessageTypeIcon } from './live-toast'
 import { useAiStore } from '@/features/ai/ai-store'
 import {
   MESSAGE_TABS,
@@ -56,27 +49,6 @@ function messageActionText(m: MessageView): string {
       return '系统消息'
     default:
       return '发来一条新动态'
-  }
-}
-
-function MessageTypeIcon({
-  type,
-  className = 'h-3.5 w-3.5',
-}: {
-  type?: string | undefined
-  className?: string
-}) {
-  switch (type) {
-    case 'LIKE':
-      return <Heart className={className} />
-    case 'COMMENT':
-      return <MessageCircle className={className} />
-    case 'MENTION':
-      return <AtSign className={className} />
-    case 'FOLLOW':
-      return <UserPlus className={className} />
-    default:
-      return <Sparkles className={className} />
   }
 }
 
