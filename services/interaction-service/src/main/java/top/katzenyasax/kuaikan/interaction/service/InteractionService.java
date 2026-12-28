@@ -85,18 +85,18 @@ public class InteractionService {
         });
     }
 
-    /** 已删帖也允许取消收藏。查目标失败时回滚删除，避免漏发计数变更。 */
+    /**
+     * 取消点赞 / 取消收藏：纯本地短事务（删事实 + 写 outbox），不发同步远程调用。
+     * 已删帖或内容服务抖动时均允许取消；消费端 content 对不存在目标安全忽略，
+     * notification 忽略 REMOVED，均不依赖 targetOwnerId。
+     */
     @Transactional
     public void remove(Long userId, int kind, int targetType, Long targetId) {
         if (interactionMapper.deleteByUnique(userId, kind, targetType, targetId) != 1) {
             return;
         }
-        TargetView target = fetchTarget(targetType, targetId);
-        if (target.exists()) {
-            enqueue(InteractionChange.Change.REMOVED, kind, targetType, targetId, userId, target.ownerId());
-        }
-        log.info("取消互动 kind={} target={}:{} userId={} 目标已删除={}",
-                kind, targetType, targetId, userId, !target.exists());
+        enqueue(InteractionChange.Change.REMOVED, kind, targetType, targetId, userId, null);
+        log.info("取消互动 kind={} target={}:{} userId={}", kind, targetType, targetId, userId);
     }
 
     private record TargetKey(int type, long id) {

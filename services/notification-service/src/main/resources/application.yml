@@ -25,10 +25,12 @@ spring:
           version: ${APP_VERSION:dev}
     openfeign:
       httpclient:
+        max-connections: 200
+        max-connections-per-route: 50
         hc5:
           enabled: true
-          max-connections: 200
-          max-connections-per-route: 50
+          connection-request-timeout: 800
+          connection-request-timeout-unit: milliseconds
       client:
         config:
           default:
