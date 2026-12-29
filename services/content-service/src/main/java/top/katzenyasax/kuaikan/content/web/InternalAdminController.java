@@ -15,7 +15,7 @@ import java.util.Map;
  * 只在 {@code /internal/**} 下，网关不路由，所以只能 {@code docker exec} 调
  * ——与 P1.4 的 kick/ban 同一个先例。
  *
- * 没有它就只能等 10 分钟的定时任务，L4 的"对账修错"断言会慢到没人愿意跑。
+ * 没有它就只能等凌晨的定时对账，L4 的"对账修错"断言会慢到没人愿意跑。
  */
 @RestController
 @RequestMapping("/internal/admin")

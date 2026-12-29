@@ -19,7 +19,7 @@
 | 模块 | 职责与约束 |
 |---|---|
 | `kuaikan-common` | 零 Spring 依赖，提供 `Result` / `PageResult` / `Paging` / `CursorCodec` / `*ErrorCode` / `ErrorHttpStatus` / `BizException` / `UserContext` / `Headers` / `Services` / `Topics` 及 MQ 事件 DTO |
-| `kuaikan-common-web` | Servlet 侧基础设施：`JacksonConfig`、`GlobalExceptionHandler`、`UserContextFilter`、`MybatisAuditConfig`、`OpenApiConfig`、`@PublicEndpoint`。**`gateway` 严禁依赖**（避免 WebFlux 栈被 Servlet 污染） |
+| `kuaikan-common-web` | Servlet 侧基础设施：`JacksonConfig`、`TaskSchedulingConfig`、`GlobalExceptionHandler`、`UserContextFilter`、`MybatisAuditConfig`、`OpenApiConfig`、`@PublicEndpoint`。**`gateway` 严禁依赖**（避免 WebFlux 栈被 Servlet 污染） |
 | `kuaikan-common-outbox` | 发送方在本库建 `t_outbox`，显式扫描业务 Mapper 和 `OutboxMapper`，开启 `kuaikan.outbox.enabled`（默认关闭）。纯消费方只使用 `RocketSubscription`，无需建外发箱表 |
 
 ### 进程与存储清单

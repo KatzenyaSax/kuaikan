@@ -86,9 +86,11 @@ kuaikan:
     max-retry: 20
     keep-delivered: 7d
   reconcile:
-    # 计数对账周期。它兜住三类事件管不了的情况：
-    # 事件超过重试上限被放弃、消费逻辑有 bug、有人手工改过计数
-    interval: 10m
+    # 计数对账改为低峰期天级兜底（每天凌晨 3 点），不参与主同步链路。
+    # 它兜住三类事件管不了的情况：事件超过重试上限被放弃、消费逻辑有 bug、有人手工改过计数
+    cron: ${RECONCILE_CRON:0 0 3 * * *}
+    # 连续多少批拉取真值失败后中止本轮，避免下游故障时持续刷报错与无效请求
+    max-consecutive-failures: 3
   content:
     # 单次按作者集合拉帖的上限（POST /posts/by-authors）。
     # 与单人关注上限 200 对齐，让 /following 的「全部关注」一次就能拉全
