@@ -80,6 +80,11 @@ public class OutboxProducer {
         }
     }
 
+    /** 生产者是否已成功启动并可接受发送请求 */
+    public boolean isReady() {
+        return producer != null;
+    }
+
     /** 发送一条事件。失败抛异常，由调用方（OutboxRelay）决定重试还是放弃 */
     public SendResult send(String topic, String eventId, String payload) throws Exception {
         DefaultMQProducer p = producer;
