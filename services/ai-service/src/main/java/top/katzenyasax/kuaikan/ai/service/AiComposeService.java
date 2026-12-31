@@ -4,12 +4,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.publisher.Flux;
 import top.katzenyasax.kuaikan.ai.config.AiProperties;
 import top.katzenyasax.kuaikan.ai.feign.CommunityClient;
 import top.katzenyasax.kuaikan.ai.feign.ContentClient;
 import top.katzenyasax.kuaikan.ai.llm.LlmChatRequest;
 import top.katzenyasax.kuaikan.ai.llm.LlmMessage;
 import top.katzenyasax.kuaikan.ai.llm.LlmRouter;
+import top.katzenyasax.kuaikan.ai.llm.LlmStreamChunk;
 import top.katzenyasax.kuaikan.ai.web.dto.ComposeRequest;
 import top.katzenyasax.kuaikan.common.api.Result;
 
@@ -49,25 +51,32 @@ public class AiComposeService {
 
     public SseEmitter streamCompose(Long userId, ComposeRequest req, String stubScenario) {
         String lockToken = quotaService.acquireStreamLock(userId);
-        int quotaRemaining;
+        AiStream stream = null;
         try {
             quotaService.assertWithinBudget();
-            quotaRemaining = quotaService.consumeQuota(userId);
-        } catch (RuntimeException e) {
-            quotaService.releaseStreamLock(userId, lockToken);
-            throw e;
+            int quotaRemaining = quotaService.consumeQuota(userId);
+
+            // 在创建 SSE 流与启动心跳之前完成档案查询与请求构造
+            LlmChatRequest llmReq = buildComposeRequest(userId, req);
+            Flux<LlmStreamChunk> chunks = llmRouter.streamChat(llmReq, stubScenario)
+                    .timeout(Duration.ofMillis(props.turnTimeoutMs()));
+
+            stream = new AiStream(props.turnTimeoutMs() + 10_000L,
+                    () -> quotaService.releaseStreamLock(userId, lockToken));
+            stream.send("meta", Map.of("quotaRemaining", quotaRemaining));
+            stream.heartbeat();
+
+            return stream.forward(chunks, reply -> {
+                quotaService.addBudgetTokens((long) reply.promptTokens() + reply.completionTokens());
+            });
+        } catch (Throwable t) {
+            if (stream != null) {
+                stream.cleanup();
+            } else {
+                quotaService.releaseStreamLock(userId, lockToken);
+            }
+            throw t;
         }
-
-        AiStream stream = new AiStream(props.turnTimeoutMs() + 10_000L,
-                () -> quotaService.releaseStreamLock(userId, lockToken));
-        stream.send("meta", Map.of("quotaRemaining", quotaRemaining));
-        stream.heartbeat();
-
-        LlmChatRequest llmReq = buildComposeRequest(userId, req);
-        return stream.forward(llmRouter.streamChat(llmReq, stubScenario)
-                .timeout(Duration.ofMillis(props.turnTimeoutMs())), reply -> {
-            quotaService.addBudgetTokens((long) reply.promptTokens() + reply.completionTokens());
-        });
     }
 
     private LlmChatRequest buildComposeRequest(Long userId, ComposeRequest req) {

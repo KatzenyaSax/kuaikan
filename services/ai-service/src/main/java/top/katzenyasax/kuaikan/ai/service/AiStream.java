@@ -92,8 +92,12 @@ final class AiStream {
             }
         }, this::error, () -> {
             if (isClosed()) return;
-            onReply.accept(new Reply(text.toString(), prompt.get(), completion.get()));
-            done(prompt.get(), completion.get());
+            try {
+                onReply.accept(new Reply(text.toString(), prompt.get(), completion.get()));
+                done(prompt.get(), completion.get());
+            } catch (Throwable t) {
+                error(t);
+            }
         }));
         return emitter;
     }
@@ -128,7 +132,11 @@ final class AiStream {
     void cleanup() {
         if (closed.compareAndSet(false, true)) {
             subscriptions.dispose();
-            releaseLock.run();
+            try {
+                releaseLock.run();
+            } catch (Exception e) {
+                log.warn("释放 AI 流锁失败", e);
+            }
         }
     }
 }

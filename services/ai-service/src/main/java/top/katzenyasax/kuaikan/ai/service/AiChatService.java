@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import top.katzenyasax.kuaikan.ai.config.AiProperties;
 import top.katzenyasax.kuaikan.ai.domain.AiAction;
 import top.katzenyasax.kuaikan.ai.domain.AiConversation;
@@ -220,24 +221,32 @@ public class AiChatService {
 
         if ("SUMMARIZE_POST".equalsIgnoreCase(req.intent())) {
             lockToken = quotaService.acquireStreamLock(userId);
-            // 1. 尝试命中单帖省流共享缓存（命中不扣配额、不耗 token）
-            summaryTarget = resolveSummaryTarget(req, stubScenario);
-            if (summaryTarget != null && summaryTarget.cachedJson() != null) {
-                try {
+            boolean handedOff = false;
+            try {
+                // 1. 尝试命中单帖省流共享缓存（命中不扣配额、不耗 token）
+                summaryTarget = resolveSummaryTarget(req, stubScenario);
+                if (summaryTarget != null && summaryTarget.cachedJson() != null) {
                     Summary cached = objectMapper.readValue(summaryTarget.cachedJson(), Summary.class);
                     int remaining = quotaService.getQuota(userId).remaining();
-                    return deliverCachedSummary(userId, conv, req, cached, remaining, lockToken);
-                } catch (Exception e) {
-                    quotaService.releaseStreamLock(userId, lockToken);
-                    throw new BizException(AiErrorCode.AI_UNAVAILABLE);
+                    SseEmitter emitter = deliverCachedSummary(userId, conv, req, cached, remaining, lockToken);
+                    handedOff = true;
+                    return emitter;
                 }
-            }
-            // 2. 摘要缓存未命中：单次 Lua 校验全站预算并扣日配额
-            try {
+                // 2. 摘要缓存未命中：单次 Lua 校验全站预算并扣日配额
                 quotaRemaining = quotaService.checkBudgetAndConsumeQuota(userId);
-            } catch (RuntimeException e) {
-                quotaService.releaseStreamLock(userId, lockToken);
+            } catch (BizException e) {
+                if (!handedOff) {
+                    quotaService.releaseStreamLock(userId, lockToken);
+                }
                 throw e;
+            } catch (Throwable t) {
+                if (!handedOff) {
+                    quotaService.releaseStreamLock(userId, lockToken);
+                }
+                if (t instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw new BizException(AiErrorCode.AI_UNAVAILABLE);
             }
         } else {
             // 非摘要对话：单次 Lua 原子加锁 + 检全站预算 + 扣用户日配额
@@ -247,32 +256,41 @@ public class AiChatService {
             quotaRemaining = laq.remaining();
         }
 
-        // 3. 在启动虚拟线程之前加载近期历史并落库本轮 user 消息
-        List<LlmMessage> history = loadRecentHistory(conversationId, userId);
+        AiStream stream = null;
+        try {
+            // 3. 在创建 SSE 流与启动心跳之前完成全部可能失败的准备工作（查历史、查档案、落库）
+            List<LlmMessage> history = loadRecentHistory(conversationId, userId);
+            List<LlmMessage> llmMessages = buildInitialPrompt(userId, history, req);
+            persistUserMessage(conv, req);
 
-        persistUserMessage(conv, req);
+            Long assistantMsgId = IdWorker.getId();
+            AiToolContext toolCtx = new AiToolContext(
+                    userId, conversationId, assistantMsgId, req.retrievalScope(), req.pageContext());
 
-        Long assistantMsgId = IdWorker.getId();
-        AiStream stream = new AiStream(props.turnTimeoutMs() + 10_000L,
-                () -> quotaService.releaseStreamLock(userId, lockToken));
-        stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
+            stream = new AiStream(props.turnTimeoutMs() + 10_000L,
+                    () -> quotaService.releaseStreamLock(userId, lockToken));
+            stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
+            stream.heartbeat();
 
-        stream.heartbeat();
+            AiStream activeStream = stream;
+            Thread.startVirtualThread(() -> {
+                try {
+                    runAgentLoop(conv, assistantMsgId, llmMessages, toolCtx, summaryTarget,
+                            stubScenario, activeStream);
+                } finally {
+                    activeStream.cleanup();
+                }
+            });
 
-        List<LlmMessage> llmMessages = buildInitialPrompt(userId, history, req);
-        AiToolContext toolCtx = new AiToolContext(
-                userId, conversationId, assistantMsgId, req.retrievalScope(), req.pageContext());
-
-        Thread.startVirtualThread(() -> {
-            try {
-                runAgentLoop(conv, assistantMsgId, llmMessages, toolCtx, summaryTarget,
-                        stubScenario, stream);
-            } finally {
+            return stream.emitter();
+        } catch (Throwable t) {
+            if (stream != null) {
                 stream.cleanup();
+            } else {
+                quotaService.releaseStreamLock(userId, lockToken);
             }
-        });
-
-        return stream.emitter();
+            throw t;
+        }
     }
 
     public SseEmitter reportActionResult(Long userId, Long actionId,
@@ -301,38 +319,44 @@ public class AiChatService {
         actionMapper.updateById(action);
 
         String lockToken = quotaService.acquireStreamLock(userId);
+        AiStream stream = null;
         try {
             quotaService.assertWithinBudget();
-        } catch (RuntimeException e) {
-            quotaService.releaseStreamLock(userId, lockToken);
-            throw e;
+
+            AiConversation conv = requireOwnedConversation(userId, action.getConversationId());
+            int quotaRemaining = quotaService.getQuota(userId).remaining();
+            Long assistantMsgId = IdWorker.getId();
+
+            String prompt = "动作类型=" + action.getType()
+                    + ", 执行状态=" + req.status()
+                    + (req.errorCode() != null ? ", 业务错误码=" + req.errorCode() : "")
+                    + (req.resultRef() != null ? ", 结果引用=" + req.resultRef() : "");
+            LlmChatRequest llmReq = new LlmChatRequest(List.of(
+                    LlmMessage.system("你是 kuaikan 社区助手。用户刚在确认卡操作完一个提议动作。请用 1~2 句简短中文回应结果；若因 41004（非社群成员）失败，引导用户是否需要先加入该社群；若因 41006 失败，提示用户在社群内被封禁。"),
+                    LlmMessage.user(prompt)
+            ), 300);
+
+            Flux<LlmStreamChunk> chunks = llmRouter.streamChat(llmReq, stubScenario)
+                    .timeout(Duration.ofMillis(props.turnTimeoutMs()));
+
+            stream = new AiStream(props.turnTimeoutMs() + 10_000L,
+                    () -> quotaService.releaseStreamLock(userId, lockToken));
+            stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
+            stream.heartbeat();
+
+            return stream.forward(chunks, reply -> {
+                persistAssistantMessage(conv, assistantMsgId, reply.text(), List.of(),
+                        reply.promptTokens(), reply.completionTokens());
+                quotaService.addBudgetTokens((long) reply.promptTokens() + reply.completionTokens());
+            });
+        } catch (Throwable t) {
+            if (stream != null) {
+                stream.cleanup();
+            } else {
+                quotaService.releaseStreamLock(userId, lockToken);
+            }
+            throw t;
         }
-
-        AiConversation conv = requireOwnedConversation(userId, action.getConversationId());
-        int quotaRemaining = quotaService.getQuota(userId).remaining();
-        Long assistantMsgId = IdWorker.getId();
-
-        AiStream stream = new AiStream(props.turnTimeoutMs() + 10_000L,
-                () -> quotaService.releaseStreamLock(userId, lockToken));
-        stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
-
-        stream.heartbeat();
-
-        String prompt = "动作类型=" + action.getType()
-                + ", 执行状态=" + req.status()
-                + (req.errorCode() != null ? ", 业务错误码=" + req.errorCode() : "")
-                + (req.resultRef() != null ? ", 结果引用=" + req.resultRef() : "");
-        LlmChatRequest llmReq = new LlmChatRequest(List.of(
-                LlmMessage.system("你是 kuaikan 社区助手。用户刚在确认卡操作完一个提议动作。请用 1~2 句简短中文回应结果；若因 41004（非社群成员）失败，引导用户是否需要先加入该社群；若因 41006 失败，提示用户在社群内被封禁。"),
-                LlmMessage.user(prompt)
-        ), 300);
-
-        return stream.forward(llmRouter.streamChat(llmReq, stubScenario)
-                .timeout(Duration.ofMillis(props.turnTimeoutMs())), reply -> {
-            persistAssistantMessage(conv, assistantMsgId, reply.text(), List.of(),
-                    reply.promptTokens(), reply.completionTokens());
-            quotaService.addBudgetTokens((long) reply.promptTokens() + reply.completionTokens());
-        });
     }
 
     private void runAgentLoop(AiConversation conv,
@@ -492,17 +516,22 @@ public class AiChatService {
         persistAssistantMessage(conv, assistantMsgId, text, citations, 0, 0);
 
         AiStream stream = new AiStream(30_000L, () -> quotaService.releaseStreamLock(userId, lockToken));
-        stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
-        Thread.startVirtualThread(() -> {
-            try {
-                stream.send("delta", Map.of("text", text));
-                stream.send("citations", citations);
-                stream.done(0, 0);
-            } finally {
-                stream.cleanup();
-            }
-        });
-        return stream.emitter();
+        try {
+            stream.meta(conv.getId(), assistantMsgId, quotaRemaining);
+            Thread.startVirtualThread(() -> {
+                try {
+                    stream.send("delta", Map.of("text", text));
+                    stream.send("citations", citations);
+                    stream.done(0, 0);
+                } finally {
+                    stream.cleanup();
+                }
+            });
+            return stream.emitter();
+        } catch (Throwable t) {
+            stream.cleanup();
+            throw t;
+        }
     }
 
     private SummaryTarget resolveSummaryTarget(SendMessageRequest req, String stubScenario) {
